@@ -1,0 +1,44 @@
+# Python / uv / tooling
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+*.egg-info/
+dist/
+build/
+
+# Local SQLite databases & WAL files (never commit local user data)
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Frontend (React / TypeScript / Vite)
+node_modules/
+.vite/
+*.tsbuildinfo
+apps/desktop/dist/
+
+# Tauri 2 / Rust
+target/
+apps/desktop/src-tauri/target/
+
+# OS, IDE & logs
+Thumbs.db
+Desktop.ini
+.DS_Store
+*.log
+.idea/
+.vscode/
