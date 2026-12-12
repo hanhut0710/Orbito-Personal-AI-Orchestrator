@@ -25,15 +25,26 @@ Create a new ADR (and obtain human approval before implementing) whenever a chan
 
 ---
 
-## Foundational Confirmed Decisions (Baseline)
+## ADR Index
 
-The following decisions were confirmed during project initialization and are documented in [`docs/architecture/system-architecture.md`](../system-architecture.md). Individual numbered ADRs (`0001-...`, `0002-...`) should be added here as new architectural choices are proposed or when any foundational decision needs deeper operational detail.
+### Foundational Baseline Decisions (Phase 0)
+
+Documented in [`docs/architecture/system-architecture.md`](../system-architecture.md):
 
 | Decision | Status | Summary |
 |---|---|---|
 | Local-First Modular Monolith | Confirmed | Tauri 2 + React/TS + FastAPI + SQLAlchemy 2 + Alembic + SQLite + Pydantic + LangGraph + Ollama; no cloud sync or backup in initial scope. |
 | Option A: Local-First + Cloud Identity | Confirmed | Keep future cloud identity strictly separate from local SQLite application data; no cross-database foreign keys; no cloud identity infra in initial scope. |
 | Tool-Mediated AI Agent Execution | Confirmed | Agent never accesses SQLite directly; all operations flow through `Agent → Tools → Application Services → Persistence Layer → SQLite` with validation, risk checks, and approval gates. |
+
+### Numbered ADRs (Phase 1 Sign-Off)
+
+| ADR | Status | Date | Summary |
+|---|---|---|---|
+| [ADR-0001](./0001-database-domain-schema-and-undo.md) | Confirmed | 2026-12-12 | MVP database & domain schema (11 tables in `orbito.db` + separate `agent_checkpoints.db`), flexible hierarchy with Composite FK, Archive-first + `ON DELETE RESTRICT`, strict DAG `task_dependencies`, cross-conversation summaries, human-in-the-loop `memories`, split `user_action_logs`/`agent_action_logs`, Scoped Reversible Undo, `UUIDv7`, and Singleton `user_preferences`. |
+| [ADR-0002](./0002-repository-and-modular-monolith-layout.md) | Confirmed | 2026-12-12 | Monorepo layout (`apps/desktop` + `apps/backend`), Package-by-Module backend vertical slices, cross-module `service.py` boundary, centralized Alembic model registry, and OpenAPI as API contract source of truth. |
+| [ADR-0003](./0003-tauri-fastapi-lifecycle-and-local-ipc.md) | Confirmed | 2026-12-12 | Tauri 2 ↔ FastAPI Dev vs. Managed runtime modes, ephemeral port + 256-bit `ORBITO_AUTH_TOKEN`, `ORBITO_DATA_DIR`, strict CORS, Windows-first graceful shutdown (`POST /internal/shutdown` + watchdog), and Phase 5 packaging deferral. |
+| [ADR-0004](./0004-agent-runtime-protocol-risk-and-memory-retrieval.md) | Confirmed | 2026-12-12 | REST + SSE with decoupled `run_id` and `fetch()` auth streaming, 4-tier Agent Risk Matrix (Tier 1 default-ask with preference toggle, `memories` always human-in-the-loop, Tier 3 `D-Block` no Hard Delete tool), Toggle Checklist batch approval (`G-A`), and Structured Filter + SQLite FTS5 memory retrieval (`M-FTS`). |
 
 ---
 

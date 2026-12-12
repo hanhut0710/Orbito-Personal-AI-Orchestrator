@@ -1,165 +1,225 @@
-# Orbito — Initial Domain Model & Conceptual ERD
+# Orbito — MVP Domain Model & Database Schema (ERD)
 
-> **Important Status Notice**: This document defines the **initial conceptual domain model** for Orbito—**not** a finalized SQLite database schema.  
-> Do not generate SQLAlchemy models or Alembic migrations from this document until the **Unresolved Questions** in Section 4 are explicitly reviewed and confirmed.
-
----
-
-## 1. Confirmed Persistence Decisions
-
-- **Primary Database**: Local **SQLite**.
-- **ORM & Migrations**: **SQLAlchemy 2** and **Alembic**.
-- **Access Rule**: All database reads and writes must flow through Application Services and the Persistence Layer. The AI agent never queries or mutates SQLite directly.
-- **Identity Constraint (Option A)**: Local application data stays independent of any future Cloud Identity database. **Never create foreign keys across separate databases.**
-- **Confirmed Initial Domain Entities**:
-  1. `Goals`
-  2. `Projects`
-  3. `Milestones`
-  4. `Tasks`
-  5. `Task Dependencies`
-  6. `User Preferences`
-  7. `Conversations`
-  8. `Memories`
-  9. `Action Logs`
-- **Confirmed Primary Hierarchy**: `Goals → Projects → Milestones → Tasks`.
+> **Document Status**: **Confirmed MVP Schema Baseline** (Phase 1 Sign-Off — see [ADR-0001](../architecture/decisions/0001-database-domain-schema-and-undo.md))  
+> Core tables, relationships, deletion rules, and Undo invariants below are **Confirmed** for Phase 2 implementation. Secondary index tuning and post-MVP extensions remain explicitly separated below.
 
 ---
 
-## 2. Initial Conceptual Entity-Relationship Diagram
+## 1. Confirmed Persistence Architecture
 
-> *Solid relationships in the primary hierarchy reflect the confirmed core structure; optionality (`|o` vs `||`), supporting links, and exact columns remain **Proposed / Unresolved** pending schema sign-off.*
+- **Two Local SQLite Files** (both stored under `ORBITO_DATA_DIR`, per [ADR-0003](../architecture/decisions/0003-tauri-fastapi-lifecycle-and-local-ipc.md)):
+  1. **`orbito.db`**: Contains all **11 domain tables**, managed exclusively through **SQLAlchemy 2 + Alembic** with `PRAGMA foreign_keys = ON`.
+  2. **`agent_checkpoints.db`**: Dedicated SQLite file managed by LangGraph's checkpointer for interrupt/resume execution state, loosely linked via `thread_id = conversation_id` (zero Alembic interference and zero direct agent writes to `orbito.db`).
+- **Access Boundary**: All domain reads and writes flow through `Application Services → Persistence Layer → orbito.db`. The AI agent never accesses SQLite directly.
+- **Identity Constraint (Option A)**: Local application data stays strictly separate from any future Cloud Identity database. **Never create foreign keys across separate databases.**
+- **Identifier & Time Standards**:
+  - Primary keys: **`UUIDv7`** stored as 36-char `TEXT` (except Singleton `user_preferences.id = 1`).
+  - Timestamps (`created_at`, `updated_at`, `archived_at`, etc.): **UTC ISO-8601**.
+  - Calendar dates (`scheduled_date`, `due_date`, `target_date`): pure **`YYYY-MM-DD`** (timezone-independent).
+
+---
+
+## 2. Confirmed MVP Entity-Relationship Diagram (`orbito.db`)
 
 ```mermaid
 erDiagram
-    GOALS ||--o{ PROJECTS : "aligns_with (cardinality unresolved)"
-    PROJECTS ||--o{ MILESTONES : "contains (optionality unresolved)"
-    MILESTONES ||--o{ TASKS : "groups (optionality unresolved)"
-    TASKS ||--o{ TASK_DEPENDENCIES : "task_id"
-    TASKS ||--o{ TASK_DEPENDENCIES : "depends_on_task_id"
-    CONVERSATIONS ||--o{ ACTION_LOGS : "may_trigger (proposed)"
-    CONVERSATIONS ||--o{ MEMORIES : "may_derive (proposed)"
+    GOALS |o--o{ PROJECTS : "goal_id (RESTRICT)"
+    PROJECTS ||--o{ MILESTONES : "project_id (RESTRICT)"
+    PROJECTS |o--o{ TASKS : "project_id (RESTRICT)"
+    MILESTONES |o--o{ TASKS : "milestone_id + project_id Composite FK (RESTRICT)"
+    TASKS ||--o{ TASK_DEPENDENCIES : "task_id (CASCADE)"
+    TASKS ||--o{ TASK_DEPENDENCIES : "depends_on_task_id (CASCADE)"
+    GOALS |o--o{ CONVERSATIONS : "goal_id Exclusive Arc (SET NULL)"
+    PROJECTS |o--o{ CONVERSATIONS : "project_id Exclusive Arc (SET NULL)"
+    CONVERSATIONS ||--o{ CONVERSATION_MESSAGES : "conversation_id (CASCADE)"
+    CONVERSATIONS |o--o{ MEMORIES : "source_conversation_id (SET NULL)"
+    PROJECTS |o--o{ MEMORIES : "project_id (SET NULL)"
+    CONVERSATIONS |o--o{ AGENT_ACTION_LOGS : "conversation_id (SET NULL)"
 
     GOALS {
-        string id PK "format unresolved (UUID vs int)"
-        string title
-        string description
-        string status "enum unresolved"
+        text id PK "UUIDv7"
+        text title
+        text description "nullable"
+        text status "planned|active|paused|completed|cancelled"
+        text target_date "YYYY-MM-DD, nullable"
+        int version "optimistic lock >= 1"
+        text archived_at "UTC ISO-8601, nullable"
+        text created_at
+        text updated_at
     }
 
     PROJECTS {
-        string id PK
-        string goal_id FK "nullable? unresolved"
-        string title
-        string description
-        string status "enum unresolved"
+        text id PK "UUIDv7"
+        text goal_id FK "nullable, RESTRICT"
+        text title
+        text description "nullable"
+        text status "planned|active|paused|completed|cancelled"
+        text priority "low|medium|high|urgent"
+        int version "optimistic lock >= 1"
+        text archived_at "UTC ISO-8601, nullable"
+        text created_at
+        text updated_at
     }
 
     MILESTONES {
-        string id PK
-        string project_id FK
-        string title
-        string target_date "proposed"
-        string status "enum unresolved"
+        text id PK "UUIDv7, UNIQUE(id, project_id)"
+        text project_id FK "NOT NULL, RESTRICT"
+        text title
+        text description "nullable"
+        text status "planned|active|paused|completed|cancelled"
+        text target_date "YYYY-MM-DD, nullable"
+        int version "optimistic lock >= 1"
+        text archived_at "UTC ISO-8601, nullable"
+        text created_at
+        text updated_at
     }
 
     TASKS {
-        string id PK
-        string milestone_id FK "nullable? unresolved"
-        string project_id FK "direct link? unresolved"
-        string title
-        string status "enum unresolved"
-        string due_date "proposed"
+        text id PK "UUIDv7"
+        text project_id FK "nullable (NULL = standalone)"
+        text milestone_id FK "nullable, Composite FK with project_id"
+        text title
+        text description "nullable"
+        text status "todo|in_progress|blocked|done|cancelled"
+        text priority "low|medium|high|urgent"
+        text scheduled_date "YYYY-MM-DD, nullable"
+        text due_date "YYYY-MM-DD, nullable"
+        int version "optimistic lock >= 1"
+        text archived_at "UTC ISO-8601, nullable"
+        text created_at
+        text updated_at
     }
 
     TASK_DEPENDENCIES {
-        string id PK "or composite PK (unresolved)"
-        string task_id FK
-        string depends_on_task_id FK
-        string dependency_type "proposed"
+        text task_id PK,FK "CASCADE"
+        text depends_on_task_id PK,FK "CASCADE, CHECK != task_id"
+        text created_at
     }
 
     USER_PREFERENCES {
-        string id PK "singleton vs key-value (unresolved)"
-        string preference_key "proposed"
-        string preference_value "proposed"
+        int id PK "CHECK (id = 1)"
+        text ollama_base_url
+        text ollama_model
+        text timezone
+        text work_day_start "HH:MM"
+        text work_day_end "HH:MM"
+        text default_approval_mode "always_ask|auto_tier1"
+        text updated_at
     }
 
     CONVERSATIONS {
-        string id PK
-        string title "proposed"
-        string context_scope "unresolved"
+        text id PK "UUIDv7"
+        text goal_id FK "nullable, Exclusive Arc, SET NULL"
+        text project_id FK "nullable, Exclusive Arc, SET NULL"
+        text title
+        text summary "nullable, cross-thread context"
+        text summary_updated_at "nullable"
+        text archived_at "nullable"
+        text created_at
+        text updated_at
+    }
+
+    CONVERSATION_MESSAGES {
+        text id PK "UUIDv7"
+        text conversation_id FK "NOT NULL, CASCADE"
+        text role "user|assistant|system"
+        text content
+        text proposal_group_id "nullable"
+        text created_at
     }
 
     MEMORIES {
-        string id PK
-        string content
-        string memory_type "proposed"
-        string source_conversation_id FK "nullable, proposed"
+        text id PK "UUIDv7"
+        text project_id FK "nullable (NULL = global), SET NULL"
+        text source_conversation_id FK "nullable, SET NULL"
+        text content
+        text memory_type "preference|constraint|fact|project_note"
+        text status "pending_review|active|rejected"
+        text archived_at "nullable"
+        text created_at
+        text updated_at
     }
 
-    ACTION_LOGS {
-        string id PK
-        string actor_type "user vs agent (proposed)"
-        string action_type "proposed"
-        string risk_level "proposed"
-        string approval_status "proposed"
-        string payload_json "proposed"
-        string conversation_id FK "nullable, proposed"
+    USER_ACTION_LOGS {
+        text id PK "UUIDv7"
+        text batch_id "nullable, groups atomic multi-step ops"
+        text action_type "create|update|archive|unarchive|delete|add_dep|remove_dep|undo"
+        text target_entity_type
+        text target_entity_id
+        text target_title "snapshot for readability after delete"
+        int after_version "nullable, optimistic undo check"
+        text before_state_json "nullable"
+        text after_state_json "nullable"
+        text undone_at "nullable"
+        text undo_of_log_id "nullable"
+        text created_at
+    }
+
+    AGENT_ACTION_LOGS {
+        text id PK "UUIDv7"
+        text conversation_id FK "nullable, SET NULL"
+        text run_id "LangGraph run identifier"
+        text proposal_group_id "groups batch proposal items"
+        text tool_name
+        text action_type
+        text risk_level "tier0|tier1|tier2"
+        text approval_status "proposed|awaiting_approval|approved|rejected|executed|failed"
+        text target_entity_type
+        text target_entity_id "nullable before create"
+        text target_title "snapshot"
+        int after_version "nullable"
+        text request_payload_json
+        text before_state_json "nullable"
+        text after_state_json "nullable"
+        text error_message "nullable"
+        text decided_at "nullable"
+        text executed_at "nullable"
+        text undone_at "nullable"
+        text undo_of_log_id "nullable"
+        text created_at
     }
 ```
 
 ---
 
-## 3. Initial Entity Responsibilities (Confirmed Concepts, Proposed Attributes)
+## 3. Confirmed Integrity Rules & Domain Invariants
 
-| Entity | Role in Domain | Proposed Key Attributes (Not Final) |
-|---|---|---|
-| **Goals** | Long-horizon personal objectives that anchor projects. | `id`, `title`, `description`, `status`, `target_date`, timestamps |
-| **Projects** | Concrete initiatives pursuing a goal (or standalone if allowed). | `id`, `goal_id`, `title`, `description`, `status`, `priority`, timestamps |
-| **Milestones** | Time- or outcome-bound checkpoints inside a project. | `id`, `project_id`, `title`, `description`, `target_date`, `status`, timestamps |
-| **Tasks** | Actionable work items executed day-to-day. | `id`, `project_id`, `milestone_id`, `title`, `description`, `status`, `priority`, `due_date`, timestamps |
-| **Task Dependencies** | Directed blocking/prerequisite links between tasks. | `task_id`, `depends_on_task_id`, optional `dependency_type`, `created_at` |
-| **User Preferences** | Local user settings (e.g., Ollama model, UI preferences, approval defaults). | Single-row typed settings table or typed key/value store |
-| **Conversations** | Persistent user-agent dialogue sessions. | `id`, `title`, linked context metadata, timestamps (plus separate `Conversation Messages` table — see Unresolved #3) |
-| **Memories** | Curated, persistent facts/context about the user's preferences, constraints, or project knowledge. | `id`, `content`, `category/scope`, provenance link, active/archived flag, timestamps |
-| **Action Logs** | Immutable audit log of proposed, approved, rejected, executed, and failed actions. | `id`, `actor`, `tool/service_name`, `target_entity`, `risk_level`, `status`, `request/result_payload`, `conversation_id`, timestamps |
+1. **Flexible Hierarchy + Composite FK (`goals`, `projects`, `milestones`, `tasks`)**:
+   - `projects.goal_id` is nullable (standalone projects allowed).
+   - `tasks.project_id` and `tasks.milestone_id` are nullable. No `is_daily_task` boolean column exists: `project_id IS NULL` is the single source of truth for standalone/inbox tasks, while `scheduled_date` / `due_date` drive daily execution views.
+   - `milestones` defines `UNIQUE(id, project_id)`. `tasks` enforces a SQLite Composite Foreign Key `(milestone_id, project_id) REFERENCES milestones(id, project_id) ON DELETE RESTRICT`, plus `CHECK (milestone_id IS NULL OR project_id IS NOT NULL)` so a task can never point to a milestone belonging to a different project.
+2. **Archive-First & `ON DELETE RESTRICT` Lifecycle**:
+   - `archived_at` is stored separately from `status` so unarchiving or undoing preserves the entity's prior status.
+   - Deleting a `Goal`, `Project`, or `Milestone` that still has child records is blocked at both SQLite (`ON DELETE RESTRICT`) and Application Service levels.
+   - Deleting a `Task` cascades its rows in `task_dependencies` (`ON DELETE CASCADE`).
+3. **Strict Blocking DAG (`task_dependencies`)**:
+   - Single Finish-to-Start relationship (`task_id` depends on `depends_on_task_id`), Composite PK `(task_id, depends_on_task_id)`, `CHECK (task_id != depends_on_task_id)`.
+   - Cross-project and standalone dependencies are permitted.
+   - Application Services enforce DAG acyclicity (BFS/DFS cycle detection) before committing any new edge.
+   - `is_blocked_by_dependencies` is computed dynamically (never persisted). `tasks.status = 'blocked'` is reserved strictly for manual external blockers.
+   - Archiving a task that blocks unfinished downstream tasks returns a warning listing affected tasks and only archives + removes those edges in a single transaction after explicit user confirmation.
+4. **Conversations & Summaries (`conversations`, `conversation_messages`)**:
+   - `conversations` enforces Exclusive Arc: `CHECK (NOT (goal_id IS NOT NULL AND project_id IS NOT NULL))`, with `ON DELETE SET NULL` on both FKs so deleting a Goal/Project never deletes chat history.
+   - `conversations.summary` stores concise cross-thread context for agents; `tasks` remains the primary source of truth for actual schedule conflict checks.
+5. **Human-in-the-Loop Memories (`memories`)**:
+   - Agent-proposed memories are created with `status = 'pending_review'` and are excluded from active context retrieval until explicitly approved by the user (`status = 'active'`).
+   - Retrieved in MVP via structured filters (`status = 'active'`, `archived_at IS NULL`, matching `project_id` or `project_id IS NULL`) combined with **SQLite FTS5** virtual tables (see [ADR-0004](../architecture/decisions/0004-agent-runtime-protocol-risk-and-memory-retrieval.md)).
+6. **Split Audit Logs & Scoped Reversible Undo (`user_action_logs`, `agent_action_logs`)**:
+   - Every domain mutation increments `entity.version` and writes its audit row (`before_state_json`, `after_state_json`, `after_version`) within the **same SQLite transaction**.
+   - One-click Undo is supported in MVP for both `user_action_logs` and `agent_action_logs` across `create`, `update`, `archive`, `unarchive`, `add_dep`, `remove_dep`, and batched agent proposals (`proposal_group_id`), provided `current.version == log.after_version`.
+   - `Hard Delete` is **not undoable** (and is blocked for the AI agent in MVP per `D-Block`).
 
 ---
 
-## 4. Unresolved Schema Questions & Explicit Assumptions
+## 4. Proposed Details (To Finalize During Phase 2 Implementation)
 
-Do **not** silently decide the following items; resolve them with human approval before writing SQLAlchemy models or the first Alembic migration:
-
-1. **Hierarchy Strictness (Optional Parents)**:
-   - Can a `Project` exist without a `Goal` (`goal_id` nullable)?
-   - Can a `Task` belong directly to a `Project` without a `Milestone` (`milestone_id` nullable)?
-   - Can a quick daily/inbox `Task` exist without either a `Project` or `Milestone`?
-2. **Task-to-Project Relationship**:
-   - If `milestone_id` is nullable, should `Tasks` carry a direct `project_id` FK in addition to `milestone_id` (requiring an invariant check that `task.project_id == milestone.project_id`)?
-3. **Conversation Messages Storage**:
-   - The initial domain list includes `Conversations`, but storing multi-turn messages cleanly will likely require a child `Conversation Messages` entity (and/or LangGraph checkpointer state). Confirm whether `Conversation Messages` should be modeled explicitly in the domain schema.
-4. **Memory Scoping & Provenance**:
-   - Should `Memories` be global to the user, optionally scoped to a `Goal` or `Project`, or tagged with free-form labels?
-   - Should memories include explicit confidence/verification flags or soft-delete/archive states?
-5. **Action Log Scope & Granularity**:
-   - Should `Action Logs` record **only** AI agent proposals/executions, or **all** user + agent domain mutations?
-   - Should `Action Logs` store before/after snapshots to support future undo, or only structured intent + outcome payloads?
-6. **Task Dependencies Semantics**:
-   - Are dependencies strictly `blocks` / `depends_on` (DAG enforced by Application Services to prevent cycles), or are multiple dependency types needed?
-   - What happens to dependencies when a referenced task is archived or deleted?
-7. **Primary Keys & Timestamps**:
-   - Use UUIDv7/UUIDv4 strings vs. auto-incrementing integer primary keys?
-   - Standardize all timestamps in UTC ISO-8601?
-8. **Deletion Strategy**:
-   - Hard delete with cascading rules vs. soft delete (`archived_at` / `deleted_at`) for Goals, Projects, Milestones, Tasks, and Memories?
-9. **User Preferences Structure**:
-   - Typed single-row settings table (safer migrations, Pydantic alignment) vs. extensible key-value table?
+- **SQLite Operational Pragmas**: Enable `PRAGMA foreign_keys = ON` on every connection and evaluate `PRAGMA journal_mode = WAL` + `busy_timeout` for smooth concurrent UI + SSE agent reads/writes.
+- **Secondary Indexes & FTS5 Tables**: Index `tasks(project_id, archived_at, status)`, `tasks(scheduled_date)`, `tasks(due_date)`, `task_dependencies(depends_on_task_id)`, `memories(project_id, status, archived_at)`, `agent_action_logs(proposal_group_id, approval_status)`, plus SQLite FTS5 virtual tables for `memories` (and optionally `tasks`).
 
 ---
 
 ## 5. Future Considerations
 
-- **SQLite Full-Text Search (FTS5)** virtual tables for fast local search across Tasks, Conversations, and Memories.
-- **Local Vector Indexing** (e.g., via SQLite extensions or separate local index) if keyword/structured retrieval proves insufficient for `Memories`.
-- **Optional Cloud Identity Link (Option A)**: If cloud identity is introduced later, store any external account reference strictly as an unlinked local metadata string—never as a cross-database foreign key.
-- **Database Integrity & Performance Tuning**: `PRAGMA foreign_keys = ON`, WAL mode, and targeted secondary indexes once real query patterns are known.
+- **Local Embedding / Vector Index**: Post-MVP upgrade for semantic memory retrieval behind the `memories` service interface (keeping FTS5 as fallback).
+- **Optional Cloud Identity Link (Option A)**: If cloud identity is ever approved, store any external account identifier strictly as unlinked local metadata—never as a cross-database foreign key.
+- **Additional Dependency Types**: Optional `dependency_type` column defaulting to `'finish_to_start'` via additive Alembic migration if soft dependencies are ever required.

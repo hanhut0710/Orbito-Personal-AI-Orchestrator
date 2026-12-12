@@ -1,7 +1,7 @@
 # Orbito — Development Roadmap
 
-> **Document Status**: Proposed Phased Roadmap  
-> Phase 0 is **Confirmed** (current scope). Subsequent phases, milestones, and sequencing are **Proposed** and require human review before advancing.
+> **Document Status**: **Phase 0 & Phase 1 Complete — Ready for Phase 2**  
+> Phase 0 and Phase 1 are **Confirmed** and complete. Phases 2–5 below reflect the confirmed architectural decisions from [ADR-0001](../architecture/decisions/0001-database-domain-schema-and-undo.md) through [ADR-0004](../architecture/decisions/0004-agent-runtime-protocol-risk-and-memory-retrieval.md).
 
 ---
 
@@ -10,82 +10,80 @@
 - **Foundation Before Code**: Establish clear architecture, rules, domain contracts, and approval gates before scaffolding frameworks.
 - **Product Before Chatbot**: Build a dependable local-first project execution core first; layer AI orchestration cleanly on top of real Application Services.
 - **Verify Every Phase**: Each phase must end with concrete, verifiable exit criteria (tests, migrations, contract checks, or end-to-end validation).
+- **Windows-First Initial Verification**: Prioritize Windows as the first development and verification OS while keeping contracts OS-clean.
 - **Respect Initial Scope**: Do not pull cloud identity, multi-device sync, or backup infrastructure into early phases without explicit approval.
 
 ---
 
-## 2. Proposed Delivery Phases
+## 2. Delivery Phases
 
-### Phase 0: AI Engineering Foundation *(Current — Confirmed Scope)*
-**Goal**: Establish repository instructions, Antigravity rules, product/architecture/database documentation, and roadmap.
-- Root `AGENTS.md` and modular `.agents/rules/*.md`.
-- Core documentation under `docs/` separating Confirmed, Proposed, Unresolved, and Future items.
-- **Exit Criteria**: All foundation files present, valid, non-contradictory, and zero application code or dependencies introduced.
+### Phase 0: AI Engineering Foundation *(Confirmed — Complete)*
+- Root `AGENTS.md`, modular `.agents/rules/*.md`, and foundational documentation under `docs/`.
+- **Exit Criteria Met**: All foundation files validated; zero premature source code or dependencies introduced.
 
 ---
 
-### Phase 1: Design Alignment & Schema Sign-Off *(Proposed Next Phase)*
-**Goal**: Resolve open product, architecture, and database questions before initializing codebases.
-- Resolve key **Unresolved Questions** in [`docs/database/erd.md`](../database/erd.md), [`docs/product/product-requirements.md`](../product/product-requirements.md), and [`docs/architecture/system-architecture.md`](../architecture/system-architecture.md).
-- Record confirmed architectural decisions as numbered ADRs in [`docs/architecture/decisions/`](../architecture/decisions/README.md):
-  - Repository layout (`backend`, `frontend`, `tauri`).
-  - Finalized MVP database schema and deletion/hierarchy rules.
-  - Tauri-to-FastAPI lifecycle, port allocation, and local IPC security.
-  - Agent risk-tier matrix and approval policy.
-- **Exit Criteria**: Human sign-off on finalized MVP ERD, API boundary conventions, and risk/approval policy.
+### Phase 1: Design Alignment & Schema Sign-Off *(Confirmed — Complete)*
+- Completed interactive architecture & domain design review covering all 10 major design decisions.
+- Recorded and confirmed:
+  - [ADR-0001](../architecture/decisions/0001-database-domain-schema-and-undo.md) — 11-table `orbito.db` schema, separate `agent_checkpoints.db`, Composite FK, Archive-first + `ON DELETE RESTRICT`, DAG `task_dependencies`, `conversation_messages` + `summary`, Human-in-the-loop `memories`, split `user_action_logs` / `agent_action_logs`, Scoped Reversible Undo, `UUIDv7`, and Singleton `user_preferences`.
+  - [ADR-0002](../architecture/decisions/0002-repository-and-modular-monolith-layout.md) — `apps/desktop` + `apps/backend` monorepo and Package-by-Module backend structure.
+  - [ADR-0003](../architecture/decisions/0003-tauri-fastapi-lifecycle-and-local-ipc.md) — Dev vs. Managed Tauri ↔ FastAPI lifecycle, ephemeral port + 256-bit `ORBITO_AUTH_TOKEN`, `ORBITO_DATA_DIR`, Windows-first graceful shutdown, Phase 5 packaging deferral.
+  - [ADR-0004](../architecture/decisions/0004-agent-runtime-protocol-risk-and-memory-retrieval.md) — REST + SSE (`run_id`, `fetch()` streaming), 4-tier Risk Matrix (`D-Block` on Hard Delete), Toggle Checklist batch approval (`G-A`), and Structured Filter + SQLite FTS5 memory retrieval (`M-FTS`).
+- **Exit Criteria Met**: Human sign-off obtained on finalized MVP ERD, architectural boundaries, and agent safety policies.
 
 ---
 
-### Phase 2: Backend Core & Persistence Layer *(Proposed)*
-**Goal**: Build the deterministic Python + FastAPI modular monolith and SQLite persistence layer—without AI complexity yet.
-- Initialize FastAPI backend, SQLAlchemy 2, Alembic, and Pydantic configuration.
-- Implement initial Alembic migration for confirmed domain tables.
-- Implement Persistence repositories and Application Services for `Goals`, `Projects`, `Milestones`, `Tasks`, `Task Dependencies` (including cycle validation), `User Preferences`, and `Action Logs`.
+### Phase 2: Backend Core & Persistence Layer *(Next Active Phase — Proposed Plan)*
+**Goal**: Build the deterministic Python + FastAPI modular monolith (`apps/backend`) and `orbito.db` persistence layer—without LangGraph/Ollama complexity yet.
+- Initialize `apps/backend` with FastAPI, SQLAlchemy 2, Alembic, Pydantic, and `ORBITO_DATA_DIR` / `ORBITO_AUTH_TOKEN` middleware + `/api/v1/health` + authenticated `/internal/shutdown`.
+- Implement initial Alembic migration for all 11 confirmed domain tables (+ SQLite FTS5 virtual tables for `memories` and `PRAGMA foreign_keys = ON`).
+- Implement Package-by-Module repositories and Application Services for `planning` (including Composite FK checks, DAG cycle detection, and blocking-task archive confirmation), `preferences`, `conversations`, `memories`, and `audit` (transactional `version` increment, split `user_action_logs` / `agent_action_logs`, and Scoped Reversible Undo engine).
 - Expose typed REST APIs with automated unit and integration tests against SQLite.
-- **Exit Criteria**: Clean Alembic upgrade/downgrade cycle, passing service/API test suite, and verified OpenAPI contract.
+- **Exit Criteria**: Clean Alembic upgrade/downgrade cycle, passing service/Undo/DAG/API test suite, and verified OpenAPI contract.
 
 ---
 
 ### Phase 3: Desktop Shell & Deterministic Workspace UI *(Proposed)*
-**Goal**: Deliver a usable local-first desktop app before wiring the AI agent.
-- Initialize Tauri 2 + React + TypeScript frontend.
-- Wire Tauri lifecycle management for the local FastAPI backend and health check.
-- Build core workspace views for managing `Goals → Projects → Milestones → Tasks`, `Task Dependencies`, progress rollups, and `User Preferences`.
-- **Exit Criteria**: User can launch Orbito locally, manage the full task hierarchy offline, and persist data reliably in SQLite.
+**Goal**: Deliver a usable local-first Windows desktop app (`apps/desktop`) before wiring the AI agent.
+- Initialize Tauri 2 + React + TypeScript inside `apps/desktop`.
+- Implement Tauri Dev Mode & Managed Mode startup contract (ephemeral port, 256-bit token, `/api/v1/health` polling, IPC `get_backend_config()`, Windows graceful shutdown + parent-PID watchdog).
+- Build core workspace views for `Goals → Projects → Milestones → Tasks`, Standalone/Inbox & Today (`scheduled_date`/`due_date`) views, `Task Dependencies`, `User Preferences`, and `user_action_logs` Undo controls.
+- **Exit Criteria**: User can launch Orbito locally on Windows, manage the full hierarchy and dependencies offline, trigger Scoped Reversible Undo, and persist data reliably in `orbito.db`.
 
 ---
 
 ### Phase 4: AI Agent Foundation (LangGraph + Ollama) *(Proposed)*
 **Goal**: Introduce safe, inspectable AI orchestration strictly on top of Application Services.
-- Integrate Ollama health checks, model selection, and resilient error handling.
-- Implement `Conversations`, `Memories`, and `Action Logs` services.
-- Build typed read-only and write-proposal Agent Tools that call Application Services only (never SQLite directly).
-- Implement LangGraph workflow with explicit intent understanding, context retrieval, structured action proposals, risk classification, and interrupt/resume user approval.
-- Add Proposal Review UI and Action Log inspector in React.
-- **Exit Criteria**: End-to-end verified flow where the agent retrieves real project context, proposes actions, pauses for user approval, executes approved operations through services, logs outcomes, and rejects/aborts cleanly when denied.
+- Integrate Ollama health checks, model configuration via `user_preferences`, and graceful offline fallback.
+- Wire `agent_checkpoints.db` for LangGraph interrupt/resume state (`thread_id = conversation_id`).
+- Build narrow typed Agent Tools (Tier 0 read-only + Tier 1/Tier 2 proposal tools; no `Hard Delete` tool per `D-Block`) calling Application Services exclusively.
+- Implement LangGraph workflow: intent understanding → context retrieval (`tasks`, `conversations.summary`, FTS5 active `memories`) → action/memory proposal → risk gate & interrupt → resume & execute → update `conversations.summary`.
+- Implement REST + SSE (`run_id`) endpoints and React `fetch()` SSE client with Cancel support, Proposal Review Cards (Approve All / Reject All / Toggle Checklist `G-A`), Memory Review queue (`pending_review`), and `agent_action_logs` Undo UI.
+- **Exit Criteria**: End-to-end verified flow where the agent retrieves real project context, streams progress via SSE, pauses for user approval (surviving UI reload), executes approved items through services, supports Undo, and rejects/cancels cleanly.
 
 ---
 
-### Phase 5: Hardening, Evaluation & Usability Polish *(Proposed)*
-**Goal**: Make Orbito dependable for daily personal execution.
+### Phase 5: Hardening, Evaluation & Windows Packaging *(Proposed)*
+**Goal**: Make Orbito dependable and distributable for daily personal execution.
 - Prompt and tool-calling reliability evaluation across target local Ollama models.
-- Edge-case verification (Ollama offline, malformed model output, concurrent UI + agent updates, dependency conflict handling).
-- Packaging validation for desktop distribution.
-- **Exit Criteria**: Documented local test suite, reliable offline fallback behavior, and verified desktop build.
+- Edge-case verification (Ollama offline, malformed tool calls, concurrent UI + agent edits triggering Undo version conflict, Windows shutdown/zombie-process checks).
+- Package FastAPI backend for Windows desktop distribution (bundled standalone Python runtime or PyInstaller `onedir` sidecar) and validate full Tauri 2 installer.
+- **Exit Criteria**: Passing automated test suite, verified offline resilience, and clean Windows desktop build.
 
 ---
 
-## 3. Unresolved Sequencing Questions
+## 3. Remaining Minor Sequencing Questions (Before Scaffolding Phase 2)
 
-1. **Vertical Slice vs. Layer-First**: Should Phases 2–3 be delivered backend-first (all core CRUD APIs, then UI) or via thin vertical slices (e.g., `Goals + Projects` end-to-end across FastAPI + React + Tauri first)?
-2. **Test Tooling Preferences**: Confirm preferred test runners and linters before Phase 2 (e.g., `pytest` + `ruff` + `mypy`/`pyright` for Python; `vitest` + `eslint` for TypeScript).
-3. **Target OS Priority**: Which desktop OS should be prioritized first for Tauri 2 packaging and local backend process management (Windows, macOS, Linux)?
+1. **Vertical Slice vs. Backend-First**: Confirm whether to build all Phase 2 backend modules (`planning`, `preferences`, `conversations`, `memories`, `audit/undo`) before starting Phase 3 UI, or deliver a thin vertical slice first.
+2. **Test & Lint Tooling**: Confirm preferred Python (`pytest` + `ruff` + `mypy`/`pyright`) and TypeScript (`vitest` + `eslint`) tools before initializing `apps/backend` and `apps/desktop`.
 
 ---
 
 ## 4. Future Roadmap Horizon (Out of Initial Scope)
 
+- **Post-MVP Semantic Memory Retrieval**: Upgrade `memories` retrieval from SQLite FTS5 to local Ollama embedding models + vector search.
+- **Inline Proposal Card Editing**: Allow editing individual fields inside Proposal Cards before execution.
 - **Option A Cloud Identity**: Optional cloud sign-in kept completely separate from local SQLite tables.
-- **Local Export / Backup**: User-triggered export/import and optional backup strategies.
-- **Sync Exploration**: Cross-device synchronization if ever prioritized via a future ADR.
-- **Extended Agent Capabilities**: Additional local tools, richer memory indexing, and optional external integrations.
+- **Local Export / Backup & Sync**: User-triggered export/import, optional backup strategies, or cross-device sync via future ADRs.
+- **Extended Agent Capabilities**: Additional local tools and optional external integrations governed by the same risk framework.

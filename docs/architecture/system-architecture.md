@@ -1,143 +1,164 @@
 # Orbito — System Architecture
 
-> **Document Status**: Architectural Foundation  
-> Confirmed architectural decisions are explicitly marked as **Confirmed**. Structural details not yet approved are marked as **Proposed**, **Unresolved**, or **Future**.
+> **Document Status**: **Phase 1 Signed-Off Baseline** (backed by [ADR-0001](./decisions/0001-database-domain-schema-and-undo.md) through [ADR-0004](./decisions/0004-agent-runtime-protocol-risk-and-memory-retrieval.md))  
+> Confirmed architectural decisions are explicitly marked as **Confirmed**. Remaining details are separated into **Proposed**, **Unresolved**, and **Future**.
 
 ---
 
 ## 1. Confirmed Architectural Decisions
 
-These decisions are locked unless explicitly revised through an approved ADR in [`docs/architecture/decisions/`](./decisions/README.md):
+These decisions are locked unless superseded via a new approved ADR in [`docs/architecture/decisions/`](./decisions/README.md):
 
 1. **Architecture Style**: **Modular Monolith** inside a **Hybrid Desktop** application.
-2. **Local-First Primary Storage**: SQLite is the sole primary database for local application data. Core product capabilities must not depend on cloud services. No cross-device sync or backup infrastructure in initial scope.
+2. **Local-First Dual-SQLite Storage ([ADR-0001](./decisions/0001-database-domain-schema-and-undo.md))**:
+   - `orbito.db` stores all 11 domain tables managed exclusively via SQLAlchemy 2 + Alembic (`PRAGMA foreign_keys = ON`).
+   - `agent_checkpoints.db` isolates LangGraph checkpointer runtime state (linked loosely via `thread_id = conversation_id`).
+   - Both live under `ORBITO_DATA_DIR`. Core capabilities operate fully offline; no cross-device sync or backup infrastructure in initial scope.
 3. **Confirmed Technology Stack**:
-   - **Desktop Runtime**: Tauri 2
+   - **Desktop Runtime**: Tauri 2 (Windows prioritized as primary initial target OS)
    - **Frontend**: React + TypeScript
    - **Backend**: Python + FastAPI
    - **ORM & Migrations**: SQLAlchemy 2 + Alembic
-   - **Local Database**: SQLite
-   - **Validation & Contracts**: Pydantic
+   - **Local Database**: SQLite (+ FTS5 for MVP memory/context retrieval)
+   - **Validation & Contracts**: Pydantic (OpenAPI as single source of truth for frontend types)
    - **Agent Orchestration**: LangGraph
    - **Local LLM Runtime**: Ollama
 4. **Identity Strategy — Option A (Local-First + Cloud Identity)**:
-   - Cloud identity is strictly decoupled from local application data.
-   - No cloud identity infrastructure or cloud database dependency in the initial implementation.
-   - No foreign keys across separate databases.
-5. **Strict Agent Data Access Boundary**:
-   - The AI agent must never manipulate SQLite directly.
-   - Mandatory path: `Agent → Tools → Application Services → Persistence Layer → SQLite`.
-   - All agent actions require explicit validation, authorization/policy checks, risk assessment, and user approval where appropriate.
+   - Cloud identity stays strictly decoupled from local application data; no cloud auth/DB dependencies in initial scope; no cross-database foreign keys.
+5. **Strict Agent Data Access Boundary & Risk Policy ([ADR-0004](./decisions/0004-agent-runtime-protocol-risk-and-memory-retrieval.md))**:
+   - Mandatory path: `Agent → Tools → Application Services → Persistence Layer → orbito.db`.
+   - 4-tier Risk Matrix: Tier 0 read-only auto; Tier 1 single additive writes default-ask with user preference opt-in (except `memories`, which always require Human-in-the-Loop approval); Tier 2 modifying/bulk/archive/dependency writes always require approval; Tier 3 `Hard Delete` blocked from Agent tools in MVP (`D-Block`).
+6. **Monorepo & Backend Modular Monolith Layout ([ADR-0002](./decisions/0002-repository-and-modular-monolith-layout.md))**:
+   - Top-level `apps/desktop` (React + TS + Vite + `src-tauri/`) and `apps/backend` (Python + FastAPI).
+   - Backend organized by vertical domain modules (`planning`, `preferences`, `conversations`, `memories`, `audit`, `agent` + `shared`), communicating across modules strictly via `service.py`.
+7. **Tauri 2 ↔ FastAPI Lifecycle & Local IPC Security ([ADR-0003](./decisions/0003-tauri-fastapi-lifecycle-and-local-ipc.md))**:
+   - Dev Mode allows external `uvicorn --reload`; Managed/Production Mode spawns FastAPI on an ephemeral `127.0.0.1` port with a 256-bit `ORBITO_AUTH_TOKEN`, `ORBITO_DATA_DIR`, strict CORS, `/api/v1/health` readiness probe, and Windows-safe graceful shutdown (`POST /internal/shutdown` + parent-PID watchdog).
+8. **Frontend ↔ Agent Transport Protocol ([ADR-0004](./decisions/0004-agent-runtime-protocol-risk-and-memory-retrieval.md))**:
+   - **REST API + Server-Sent Events (SSE)** with decoupled `run_id`, consumed via `fetch()` + `ReadableStream` with `ORBITO_AUTH_TOKEN` header; pending approvals persisted in SQLite.
 
 ---
 
-## 2. High-Level System Context (Confirmed Boundaries, Proposed Details)
+## 2. High-Level System Context (Confirmed)
 
 ```mermaid
 flowchart TB
-    subgraph Desktop["Local Desktop Runtime (Tauri 2)"]
+    subgraph Desktop["Local Desktop Runtime (apps/desktop — Tauri 2 + React/TS)"]
         UI["React + TypeScript UI"]
-        TauriHost["Tauri 2 Shell & Process Lifecycle"]
+        TauriHost["Tauri 2 Shell (Lifecycle, Ephemeral Port, Auth Token, IPC)"]
     end
 
-    subgraph Backend["Local Backend Process (Python + FastAPI Modular Monolith)"]
-        API["REST API Layer (FastAPI + Pydantic)"]
-        subgraph AgentLayer["AI Agent Subsystem"]
+    subgraph Backend["Local Backend Process (apps/backend — FastAPI Modular Monolith)"]
+        Auth["Local Token Auth & CORS Middleware"]
+        API["REST + SSE API Layer (FastAPI + Pydantic)"]
+        subgraph AgentLayer["modules/agent"]
             LG["LangGraph Orchestrator"]
-            Tools["Typed Agent Tools"]
+            Tools["Typed Agent Tools (No Hard Delete in MVP)"]
         end
-        Services["Application Services (Business Logic, Policy, Risk, Transactions)"]
+        Services["Application Services (planning, preferences, conversations, memories, audit/undo)"]
         Repo["Persistence Layer (Repositories + SQLAlchemy 2 / Alembic)"]
     end
 
-    SQLite[("Local SQLite Database")]
+    OrbitoDB[("orbito.db (11 Domain Tables + FTS5)")]
+    CheckpointDB[("agent_checkpoints.db (LangGraph State)")]
     Ollama["Local LLM Runtime (Ollama)"]
 
-    TauriHost -. "manages lifecycle" .-> Backend
-    UI -- "REST API (JSON / HTTP)" --> API
+    TauriHost -. "env: PORT, TOKEN, DATA_DIR / shutdown" .-> Backend
+    TauriHost -- "IPC: get_backend_config()" --> UI
+    UI -- "REST + fetch() SSE (Bearer Token)" --> Auth
+    Auth --> API
     API --> Services
-    API -- "agent session & approval endpoints" --> LG
+    API -- "runs / events / decision / cancel" --> LG
     LG -- "LLM inference" --> Ollama
+    LG -. "thread_id = conversation_id" .-> CheckpointDB
     LG --> Tools
     Tools -- "validated calls only" --> Services
     Services --> Repo
-    Repo --> SQLite
+    Repo --> OrbitoDB
 ```
 
 ### Component Responsibilities
 
 | Component | Status | Primary Responsibility | Explicit Non-Responsibilities |
 |---|---|---|---|
-| **Tauri 2 Shell** | Confirmed | Desktop windowing, OS integration, launching/supervising the local FastAPI backend, secure local config paths. | Business logic, direct SQLite writes, LLM orchestration. |
-| **React + TypeScript Frontend** | Confirmed | Structured project management UI, agent chat/proposal review UI, client-side state, REST API consumption. | Direct DB access, business rule enforcement, direct Ollama calls. |
-| **FastAPI REST Layer** | Confirmed | HTTP routing, Pydantic request/response validation, error mapping, streaming/polling for agent runs. | Raw SQL, domain rule duplication, direct ORM mutation outside services. |
-| **Application Services** | Confirmed | Domain use cases, invariant enforcement (e.g., dependency cycle checks), transaction boundaries, risk evaluation, Action Log recording. | HTTP transport concerns, LLM prompt formatting. |
-| **LangGraph Orchestrator** | Confirmed | Multi-step agent workflow state machine (intent → retrieval → planning → proposal → interrupt for approval → execution). | Direct database access, bypassing Application Services. |
-| **Agent Tools** | Confirmed | Thin typed wrappers exposing safe read/write capabilities backed strictly by Application Services. | Business logic, direct SQLAlchemy/SQLite usage. |
-| **Persistence Layer** | Confirmed | Repository/DAO abstractions built on SQLAlchemy 2 + Alembic migrations over SQLite. | User-facing validation rules, LLM logic, HTTP status codes. |
-| **Ollama** | Confirmed | Local LLM model hosting and inference over local HTTP API. | State persistence, business authority. |
+| **Tauri 2 Shell** | Confirmed | Windowing, OS AppData path (`ORBITO_DATA_DIR`), spawning/shutting down FastAPI on Windows, ephemeral port & 256-bit token generation, IPC bootstrap. | Business logic, direct SQLite writes, LLM orchestration. |
+| **React + TypeScript Frontend** | Confirmed | Structured project execution workspace, Proposal Review Cards (Toggle Checklist), Undo triggers, REST + `fetch()` SSE client. | Direct DB access, business rule enforcement, direct Ollama calls. |
+| **FastAPI API Layer** | Confirmed | Token auth middleware, Pydantic validation, REST CRUD + SSE streaming endpoints, OpenAPI schema generation. | Raw SQL, domain rule duplication, direct ORM mutation outside services. |
+| **Application Services** | Confirmed | Domain use cases, DAG cycle detection, archive-dependency warnings, transactional `version` increment + `user_action_logs`/`agent_action_logs` writes, Scoped Reversible Undo, risk checks. | HTTP transport concerns, LLM prompt formatting. |
+| **LangGraph Orchestrator** | Confirmed | Stateful multi-step workflows (intent → retrieval → proposal → interrupt/approval → resume/execute → summary), persisted in `agent_checkpoints.db`. | Direct access to `orbito.db`, bypassing Application Services. |
+| **Agent Tools** | Confirmed | Narrow, typed Pydantic wrappers calling Application Services only; no `Hard Delete` tool in MVP. | Business logic, direct SQLAlchemy/SQLite usage. |
+| **Persistence Layer** | Confirmed | Module repositories using SQLAlchemy 2 + Alembic migrations over `orbito.db` (+ FTS5). | User-facing validation rules, LLM logic, HTTP status codes. |
+| **Ollama** | Confirmed | Local LLM hosting and inference over local HTTP API. | State persistence, business authority. |
 
 ---
 
-## 3. AI Agent Execution & Approval Flow (Proposed Design)
+## 3. AI Agent Execution & Approval Flow (Confirmed Protocol, Proposed Endpoint Shapes)
 
 ```mermaid
 sequenceDiagram
     actor User
     participant UI as React UI
-    participant API as FastAPI REST API
+    participant API as FastAPI (REST + SSE)
     participant LG as LangGraph Agent
     participant Tools as Agent Tools
     participant Svc as Application Services
-    participant DB as Persistence / SQLite
+    participant DB as orbito.db
+    participant CP as agent_checkpoints.db
 
-    User->>UI: Submit request (e.g., plan project milestone)
-    UI->>API: POST /api/v1/agent/runs
-    API->>LG: Start graph run with conversation context
-    LG->>Tools: Read-only context tools (goals, projects, tasks, memories)
+    User->>UI: Submit prompt in Conversation
+    UI->>API: POST /api/v1/conversations/{id}/runs (Bearer Token)
+    API-->>UI: 202 Accepted { run_id }
+    UI->>API: GET /api/v1/agent/runs/{run_id}/events (fetch SSE)
+    API->>LG: Start graph run (thread_id = conversation_id)
+    LG->>Tools: Tier 0 read-only tools (tasks, summaries, FTS5 active memories)
     Tools->>Svc: Query domain services
     Svc->>DB: Read via repositories
-    DB-->>Svc: Context data
-    Svc-->>Tools: Validated DTOs
+    DB-->>Svc: Validated data
+    Svc-->>Tools: DTOs
     Tools-->>LG: Structured context
-    LG->>Svc: Evaluate proposed action(s) + risk level
-    Svc->>DB: Write Action Log (status: proposed / awaiting_approval)
-    LG-->>API: Interrupt with structured Action Proposal(s)
-    API-->>UI: Render Proposal Review Card
-    User->>UI: Approve or Reject proposal
-    UI->>API: POST /api/v1/agent/runs/{id}/decision
-    API->>LG: Resume graph with user decision
-    alt Approved
-        LG->>Tools: Execute approved tool(s)
-        Tools->>Svc: Validate & run domain mutation
-        Svc->>DB: Commit domain change + Action Log (executed)
+    LG->>Svc: Record proposed actions (proposal_group_id)
+    Svc->>DB: Insert agent_action_logs (status: awaiting_approval)
+    LG->>CP: Persist interrupt checkpoint
+    LG-->>API: Emit SSE event: approval_required
+    API-->>UI: Render Proposal Review Card (Toggle Checklist)
+    User->>UI: Approve All / Toggle Items / Reject
+    UI->>API: POST /api/v1/agent/runs/{run_id}/decision
+    API->>LG: Resume from checkpoint with selected item IDs
+    alt Approved (full or subset)
+        LG->>Tools: Execute approved tools
+        Tools->>Svc: Validate, increment version, mutate & log in 1 transaction
+        Svc->>DB: Commit domain change + update agent_action_logs (executed)
         DB-->>Svc: Committed state
         Svc-->>Tools: Result DTO
         Tools-->>LG: Execution result
     else Rejected
-        LG->>Svc: Record Action Log (rejected)
+        LG->>Svc: Update agent_action_logs (rejected)
     end
-    LG-->>API: Final response + updated state summary
-    API-->>UI: Refresh workspace views & conversation
+    LG-->>API: Emit SSE event: run_completed
+    API-->>UI: Refresh workspace views & conversation messages
 ```
-
-> **Note**: Endpoint paths (e.g., `/api/v1/agent/runs`) and exact interrupt/resume mechanics are **Proposed** and will be refined when designing the API contract and LangGraph state schema.
 
 ---
 
-## 4. Proposed Modular Monolith Boundaries
+## 4. Confirmed Repository & Modular Monolith Structure ([ADR-0002](./decisions/0002-repository-and-modular-monolith-layout.md))
 
-To keep the FastAPI backend maintainable without premature microservices, the following internal domain modules are **Proposed**:
+```text
+apps/
+├── desktop/                     # React + TypeScript + Vite + src-tauri/ (Tauri 2)
+└── backend/
+    ├── alembic/                 # Migrations targeting orbito.db exclusively
+    ├── tests/
+    └── src/orbito/
+        ├── modules/
+        │   ├── planning/        # goals, projects, milestones, tasks, task_dependencies
+        │   ├── preferences/     # singleton user_preferences
+        │   ├── conversations/   # conversations, conversation_messages, summaries
+        │   ├── memories/        # human-in-the-loop memories + SQLite FTS5 retrieval
+        │   ├── audit/           # user_action_logs, agent_action_logs, Scoped Undo engine
+        │   └── agent/           # LangGraph graphs, nodes, tools, Ollama adapter, SSE runner
+        └── shared/              # DB engine/session, Base ORM, UUIDv7, UTC clock, errors, auth
+```
 
-- `planning` — Goals, Projects, Milestones, Tasks, Task Dependencies.
-- `preferences` — User Preferences and local runtime settings (e.g., Ollama model selection).
-- `conversations` — Conversation threads and message history.
-- `memory` — Curated user/project memories and retrieval helpers.
-- `audit` — Action Logs (proposals, approvals, executions, failures).
-- `agent` — LangGraph graph definitions, prompts, Ollama adapter, and typed tool adapters.
-- `shared` — Cross-cutting primitives (DB engine/session factory, base errors, clock/ID helpers).
-
-Cross-module rule (Proposed): Modules communicate through their public service interfaces, not by importing another module's SQLAlchemy models or repositories directly.
+Cross-module rule (**Confirmed**): Modules interact strictly via public Application Services (`service.py`), never by importing another module's `repository.py` directly.
 
 ---
 
@@ -154,33 +175,29 @@ Cross-module rule (Proposed): Modules communicate through their public service i
 
 ---
 
-## 6. Security, Privacy & Reliability Considerations (Proposed Baseline)
+## 6. Security, Privacy & Reliability Baseline (Confirmed Core, Proposed Tuning)
 
-- **Localhost Binding**: Bind the local FastAPI server exclusively to loopback (`127.0.0.1`), never `0.0.0.0`.
-- **Local IPC Authentication (Unresolved)**: Consider a per-session ephemeral token shared between Tauri and FastAPI so arbitrary local processes cannot invoke destructive endpoints.
-- **SQLite Integrity**: Enable `PRAGMA foreign_keys = ON` and evaluate WAL mode (`PRAGMA journal_mode = WAL`) for safe concurrent reads/writes from UI + agent runs.
-- **LLM Untrusted Output Posture**: Treat every tool call and JSON payload produced by Ollama as untrusted input subject to strict Pydantic validation and Application Service policy checks.
-- **Bounded Execution**: Enforce strict recursion/step limits and timeouts on LangGraph runs and Ollama calls.
+- **Loopback + Ephemeral Token (Confirmed)**: Bind strictly to `127.0.0.1`, enforce 256-bit `ORBITO_AUTH_TOKEN` on all REST/SSE/shutdown routes in Managed Mode, and restrict CORS to Tauri WebView origins.
+- **SQLite Integrity (Confirmed / Proposed)**: `PRAGMA foreign_keys = ON` is mandatory; evaluate `PRAGMA journal_mode = WAL` + `busy_timeout` during Phase 2.
+- **LLM Untrusted Output Posture (Confirmed)**: Validate every Ollama tool call and structured payload with Pydantic and Application Service invariants; enforce bounded LangGraph step limits and Ollama request timeouts.
+- **Graceful Cancellation (Confirmed)**: Support `POST /api/v1/agent/runs/{run_id}/cancel` to abort in-flight Ollama/LangGraph runs cleanly.
 
 ---
 
-## 7. Unresolved Architectural Questions
+## 7. Remaining Minor Unresolved Details (Non-Blocking for Phase 2)
 
-The following architectural decisions require human review and approval before implementation:
+All major Phase 1 architectural blockers are now confirmed in ADR-0001 through ADR-0004. Minor implementation-level details to settle when entering Phase 2–5:
 
-1. **FastAPI Packaging & Lifecycle under Tauri 2**: How will Tauri spawn and manage the Python FastAPI backend in dev vs. packaged desktop builds (e.g., local venv during dev, PyInstaller/Nuitka sidecar vs. bundled Python runtime for distribution)?
-2. **Backend Port & Local Auth**: Should FastAPI use a fixed local port in dev and an ephemeral free port + per-launch bearer token in production?
-3. **Streaming vs. Polling for Agent Runs**: Should frontend-to-backend agent progress and approval interrupts use Server-Sent Events (SSE), WebSockets, or HTTP polling?
-4. **LangGraph Checkpointer Storage**: Should LangGraph store workflow checkpoints in the same SQLite database (in dedicated checkpointer tables) or a separate local SQLite file to keep domain migrations isolated?
-5. **Repository Layout**: Should the codebase use a top-level split like `apps/desktop` (Tauri + React) and `apps/backend` (FastAPI), or `frontend/`, `src-tauri/`, and `backend/`?
-6. **Memory Retrieval Strategy**: Should initial memory retrieval use structured metadata + SQLite FTS5, or introduce local embeddings via Ollama?
+1. **Exact Test/Lint Tooling**: Confirm Python (`pytest`, `ruff`, `mypy`/`pyright`) and TypeScript (`vitest`, `eslint`) tooling when scaffolding Phase 2 and Phase 3.
+2. **Phase 5 Distribution Packaging Tool**: Choose between bundled standalone Python runtime (`python-build-standalone`) vs. PyInstaller `onedir` sidecar when entering Phase 5 Windows packaging.
 
 ---
 
 ## 8. Future Considerations
 
+- Local embedding models via Ollama + vector search behind the `memories` service interface (post-MVP upgrade from SQLite FTS5).
 - Cloud Identity integration (Option A) with optional account sign-in.
 - Encrypted local database or OS keychain integration for sensitive tokens.
 - Export/import pipelines and optional user-configured backup targets.
-- Cross-device synchronization architecture (would require dedicated conflict-resolution ADR).
-- Pluggable external tools (MCP or local integrations) governed by the same risk and approval framework.
+- Cross-device synchronization architecture (requires dedicated conflict-resolution ADR).
+- Pluggable external tools governed by the same risk and approval framework.
