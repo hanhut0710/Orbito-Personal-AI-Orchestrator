@@ -12,6 +12,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from orbito.modules.audit.router import router as audit_router
+from orbito.modules.planning.router import router as planning_router
+from orbito.modules.preferences.router import router as preferences_router
 from orbito.shared.config import Settings, get_settings
 from orbito.shared.database import create_session_factory, create_sqlite_engine
 from orbito.shared.errors import OrbitoError
@@ -98,6 +101,10 @@ def create_app(
     def internal_shutdown() -> ShutdownResponse:
         on_shutdown()
         return ShutdownResponse(status="shutting_down")
+
+    app.include_router(preferences_router)
+    app.include_router(planning_router)
+    app.include_router(audit_router)
 
     return app
 
