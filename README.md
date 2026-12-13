@@ -2,8 +2,8 @@
 
 **Orbito** is a local-first desktop application powered by local LLMs (Ollama) that helps individuals manage **goals, projects, milestones, and daily tasks**. Designed as a structured execution product rather than a standalone chatbot, Orbito combines a deterministic desktop workspace with a risk-aware AI agent that understands intent, retrieves relevant context, proposes actions, executes user-approved operations, and tracks progress.
 
-> **Current Status**: **Phase 1 Complete — Design Alignment & Schema Sign-Off**  
-> AI engineering instructions, Antigravity rules, MVP database schema (`erd.md`), and confirmed Architecture Decision Records (`ADR-0001`–`ADR-0004`) are in place. Application source code and dependencies have not yet been initialized (scheduled for Phase 2).
+> **Current Status**: **Phase 2 Complete — Backend Core & Persistence Layer**  
+> The FastAPI modular monolith (`apps/backend`), 11-table SQLite schema + Alembic migrations, SQLite FTS5 memory retrieval, DAG task dependencies, and Scoped Reversible Undo engine are implemented and verified. Next up: **Phase 3 — Desktop Shell & Deterministic Workspace UI (`apps/desktop`)**.
 
 ---
 

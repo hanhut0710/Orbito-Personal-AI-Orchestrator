@@ -1,8 +1,12 @@
-"""Tests for split user_action_logs and Scoped Reversible Undo engine (ADR-0001)."""
+"""Tests for split user/agent action logs and Scoped Reversible Undo engine (ADR-0001)."""
 
 from __future__ import annotations
 
 from fastapi.testclient import TestClient
+
+from orbito.modules.audit.service import AuditService
+from orbito.shared.clock import utc_now_iso
+from orbito.shared.ids import generate_uuid7
 
 
 def test_undo_update_and_archive_preserves_prior_status(api_client: TestClient) -> None:
@@ -117,3 +121,137 @@ def test_undo_atomic_batch_archive_restores_task_and_dependencies(api_client: Te
     assert len(restored_deps) == 1
     assert restored_deps[0]["depends_on_task_id"] == prereq
     assert api_client.get(f"/api/v1/tasks/{dependent}").json()["is_blocked_by_dependencies"] is True
+
+
+def test_undo_agent_proposal_group_reverts_hierarchy_in_reverse_order(
+    api_client: TestClient,
+) -> None:
+    """Undo of an executed multi-step agent proposal reverts dep -> tasks -> milestone cleanly."""
+    proj_id = api_client.post("/api/v1/projects", json={"title": "Agent Plan Project"}).json()["id"]
+    conv_id = api_client.post(
+        "/api/v1/conversations",
+        json={"title": "Plan Milestone", "project_id": proj_id},
+    ).json()["id"]
+
+    # Simulate an executed agent proposal group creating 1 milestone + 2 tasks + 1 dependency
+    ms = api_client.post(
+        "/api/v1/milestones",
+        json={"project_id": proj_id, "title": "Agent Milestone"},
+    ).json()
+    t1 = api_client.post(
+        "/api/v1/tasks",
+        json={"project_id": proj_id, "milestone_id": ms["id"], "title": "Agent Task 1"},
+    ).json()
+    t2 = api_client.post(
+        "/api/v1/tasks",
+        json={"project_id": proj_id, "milestone_id": ms["id"], "title": "Agent Task 2"},
+    ).json()
+    api_client.post(
+        f"/api/v1/tasks/{t2['id']}/dependencies",
+        json={"depends_on_task_id": t1["id"]},
+    )
+
+    run_id = generate_uuid7()
+    group_id = generate_uuid7()
+    now = utc_now_iso()
+
+    session = api_client.app.state.session_factory()  # type: ignore[attr-defined]
+    try:
+        audit = AuditService(session)
+        audit.record_agent_action(
+            conversation_id=conv_id,
+            run_id=run_id,
+            proposal_group_id=group_id,
+            tool_name="create_milestone",
+            action_type="create",
+            risk_level="tier2",
+            approval_status="executed",
+            target_entity_type="milestone",
+            target_entity_id=ms["id"],
+            target_title=ms["title"],
+            after_version=1,
+            request_payload={"title": ms["title"]},
+            after_state=ms,
+            executed_at=now,
+        )
+        audit.record_agent_action(
+            conversation_id=conv_id,
+            run_id=run_id,
+            proposal_group_id=group_id,
+            tool_name="create_task",
+            action_type="create",
+            risk_level="tier2",
+            approval_status="executed",
+            target_entity_type="task",
+            target_entity_id=t1["id"],
+            target_title=t1["title"],
+            after_version=1,
+            request_payload={"title": t1["title"]},
+            after_state=t1,
+            executed_at=now,
+        )
+        audit.record_agent_action(
+            conversation_id=conv_id,
+            run_id=run_id,
+            proposal_group_id=group_id,
+            tool_name="create_task",
+            action_type="create",
+            risk_level="tier2",
+            approval_status="executed",
+            target_entity_type="task",
+            target_entity_id=t2["id"],
+            target_title=t2["title"],
+            after_version=1,
+            request_payload={"title": t2["title"]},
+            after_state=t2,
+            executed_at=now,
+        )
+        audit.record_agent_action(
+            conversation_id=conv_id,
+            run_id=run_id,
+            proposal_group_id=group_id,
+            tool_name="add_task_dependency",
+            action_type="add_dep",
+            risk_level="tier2",
+            approval_status="executed",
+            target_entity_type="task_dependency",
+            target_entity_id=t2["id"],
+            target_title="Agent Task 2 -> Agent Task 1",
+            after_version=None,
+            request_payload={"task_id": t2["id"], "depends_on_task_id": t1["id"]},
+            after_state={"task_id": t2["id"], "depends_on_task_id": t1["id"]},
+            executed_at=now,
+        )
+        pending_log = audit.record_agent_action(
+            conversation_id=conv_id,
+            run_id=run_id,
+            proposal_group_id=group_id,
+            tool_name="create_task",
+            action_type="create",
+            risk_level="tier1",
+            approval_status="rejected",
+            target_entity_type="task",
+            target_entity_id=None,
+            target_title="Rejected Task",
+            request_payload={"title": "Rejected Task"},
+        )
+        session.commit()
+        rejected_log_id = pending_log.id
+    finally:
+        session.close()
+
+    # Non-executed agent log cannot be undone individually
+    bad_undo = api_client.post(f"/api/v1/audit/agent-actions/{rejected_log_id}/undo")
+    assert bad_undo.status_code == 409
+    assert bad_undo.json()["code"] == "undo_not_supported"
+
+    # Undo the whole proposal group atomically in reverse order (dep -> t2 -> t1 -> ms)
+    group_undo = api_client.post(f"/api/v1/audit/agent-proposal-groups/{group_id}/undo")
+    assert group_undo.status_code == 200
+    assert group_undo.json()["batch_id"] == group_id
+    assert len(group_undo.json()["undone_log_ids"]) == 4
+
+    # All created entities are cleanly removed without violating ON DELETE RESTRICT
+    assert api_client.get(f"/api/v1/tasks/{t2['id']}").status_code == 404
+    assert api_client.get(f"/api/v1/tasks/{t1['id']}").status_code == 404
+    assert api_client.get(f"/api/v1/milestones/{ms['id']}").status_code == 404

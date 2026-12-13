@@ -13,6 +13,8 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from orbito.modules.audit.router import router as audit_router
+from orbito.modules.conversations.router import router as conversations_router
+from orbito.modules.memories.router import router as memories_router
 from orbito.modules.planning.router import router as planning_router
 from orbito.modules.preferences.router import router as preferences_router
 from orbito.shared.config import Settings, get_settings
@@ -104,6 +106,8 @@ def create_app(
 
     app.include_router(preferences_router)
     app.include_router(planning_router)
+    app.include_router(conversations_router)
+    app.include_router(memories_router)
     app.include_router(audit_router)
 
     return app

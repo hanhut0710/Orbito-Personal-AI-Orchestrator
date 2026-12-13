@@ -74,3 +74,19 @@ def undo_user_action(log_id: str, session: DbSession) -> UndoResultResponse:
 @router.post("/user-batches/{batch_id}/undo", response_model=UndoResultResponse)
 def undo_user_batch(batch_id: str, session: DbSession) -> UndoResultResponse:
     return _build_undo_service(session).undo_user_batch(batch_id)
+
+
+@router.post("/agent-actions/{log_id}/undo", response_model=UndoResultResponse)
+def undo_agent_action(log_id: str, session: DbSession) -> UndoResultResponse:
+    return _build_undo_service(session).undo_agent_action(log_id)
+
+
+@router.post(
+    "/agent-proposal-groups/{proposal_group_id}/undo",
+    response_model=UndoResultResponse,
+)
+def undo_agent_proposal_group(
+    proposal_group_id: str,
+    session: DbSession,
+) -> UndoResultResponse:
+    return _build_undo_service(session).undo_agent_proposal_group(proposal_group_id)

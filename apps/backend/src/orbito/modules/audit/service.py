@@ -7,10 +7,12 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from orbito.modules.audit.models import UserActionLog
+from orbito.modules.audit.models import AgentActionLog, UserActionLog
 from orbito.modules.audit.repository import AuditRepository
 from orbito.modules.audit.schemas import (
     AgentActionLogResponse,
+    AgentApprovalStatus,
+    AgentRiskLevel,
     UserActionLogResponse,
     UserActionType,
 )
@@ -64,6 +66,51 @@ class AuditService:
             created_at=utc_now_iso(),
         )
         return self._repo.add_user_action(entry)
+
+    def record_agent_action(
+        self,
+        *,
+        run_id: str,
+        proposal_group_id: str,
+        tool_name: str,
+        action_type: str,
+        risk_level: AgentRiskLevel,
+        target_entity_type: str,
+        request_payload: dict[str, Any],
+        approval_status: AgentApprovalStatus = "proposed",
+        conversation_id: str | None = None,
+        target_entity_id: str | None = None,
+        target_title: str | None = None,
+        after_version: int | None = None,
+        before_state: dict[str, Any] | None = None,
+        after_state: dict[str, Any] | None = None,
+        error_message: str | None = None,
+        decided_at: str | None = None,
+        executed_at: str | None = None,
+    ) -> AgentActionLog:
+        """Stage an AgentActionLog row within the caller's active SQLite transaction."""
+        entry = AgentActionLog(
+            id=generate_uuid7(),
+            conversation_id=conversation_id,
+            run_id=run_id,
+            proposal_group_id=proposal_group_id,
+            tool_name=tool_name,
+            action_type=action_type,
+            risk_level=risk_level,
+            approval_status=approval_status,
+            target_entity_type=target_entity_type,
+            target_entity_id=target_entity_id,
+            target_title=target_title,
+            after_version=after_version,
+            request_payload_json=serialize_state(request_payload) or "{}",
+            before_state_json=serialize_state(before_state),
+            after_state_json=serialize_state(after_state),
+            error_message=error_message,
+            decided_at=decided_at,
+            executed_at=executed_at,
+            created_at=utc_now_iso(),
+        )
+        return self._repo.add_agent_action(entry)
 
     def list_user_actions(
         self,

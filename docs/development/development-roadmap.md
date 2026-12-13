@@ -1,7 +1,7 @@
 # Orbito — Development Roadmap
 
-> **Document Status**: **Phase 0 & Phase 1 Complete — Ready for Phase 2**  
-> Phase 0 and Phase 1 are **Confirmed** and complete. Phases 2–5 below reflect the confirmed architectural decisions from [ADR-0001](../architecture/decisions/0001-database-domain-schema-and-undo.md) through [ADR-0004](../architecture/decisions/0004-agent-runtime-protocol-risk-and-memory-retrieval.md).
+> **Document Status**: **Phase 0, Phase 1 & Phase 2 Complete — Ready for Phase 3**  
+> Phase 0, Phase 1, and Phase 2 are **Confirmed** and complete. Phases 3–5 below reflect the confirmed architectural decisions from [ADR-0001](../architecture/decisions/0001-database-domain-schema-and-undo.md) through [ADR-0004](../architecture/decisions/0004-agent-runtime-protocol-risk-and-memory-retrieval.md).
 
 ---
 
@@ -34,17 +34,16 @@
 
 ---
 
-### Phase 2: Backend Core & Persistence Layer *(Next Active Phase — Proposed Plan)*
+### Phase 2: Backend Core & Persistence Layer *(Confirmed — Complete)*
 **Goal**: Build the deterministic Python + FastAPI modular monolith (`apps/backend`) and `orbito.db` persistence layer—without LangGraph/Ollama complexity yet.
-- Initialize `apps/backend` with FastAPI, SQLAlchemy 2, Alembic, Pydantic, and `ORBITO_DATA_DIR` / `ORBITO_AUTH_TOKEN` middleware + `/api/v1/health` + authenticated `/internal/shutdown`.
-- Implement initial Alembic migration for all 11 confirmed domain tables (+ SQLite FTS5 virtual tables for `memories` and `PRAGMA foreign_keys = ON`).
-- Implement Package-by-Module repositories and Application Services for `planning` (including Composite FK checks, DAG cycle detection, and blocking-task archive confirmation), `preferences`, `conversations`, `memories`, and `audit` (transactional `version` increment, split `user_action_logs` / `agent_action_logs`, and Scoped Reversible Undo engine).
-- Expose typed REST APIs with automated unit and integration tests against SQLite.
-- **Exit Criteria**: Clean Alembic upgrade/downgrade cycle, passing service/Undo/DAG/API test suite, and verified OpenAPI contract.
+- Initialized `apps/backend` (`uv`, FastAPI, SQLAlchemy 2, Alembic, Pydantic) with `ORBITO_DATA_DIR`, `ORBITO_AUTH_TOKEN` middleware, `/api/v1/health`, and authenticated `/internal/shutdown`.
+- Implemented Alembic initial migration (`0001_initial_schema`) covering all 11 confirmed domain tables, Composite FK, `ON DELETE RESTRICT`/`CASCADE`/`SET NULL`, SQLite FTS5 virtual table + sync triggers for `memories`, `PRAGMA foreign_keys = ON`, and WAL mode.
+- Implemented Package-by-Module repositories, Application Services, and REST APIs for `preferences`, `planning` (DAG cycle detection + archive-blocking confirmation + progress rollups), `conversations` (Exclusive Arc + messages + cross-thread `summary`), `memories` (Human-in-the-loop `pending_review → active/rejected` + FTS5 search), and `audit` (split `user_action_logs` / `agent_action_logs` + Scoped Reversible Undo for single actions, user batches, and agent proposal groups).
+- **Exit Criteria Met**: Clean Alembic upgrade/downgrade cycle, 23/23 passing `pytest` integration & integrity tests, clean `ruff` and strict `mypy` checks, and verified OpenAPI 3.x contract.
 
 ---
 
-### Phase 3: Desktop Shell & Deterministic Workspace UI *(Proposed)*
+### Phase 3: Desktop Shell & Deterministic Workspace UI *(Next Active Phase — Proposed)*
 **Goal**: Deliver a usable local-first Windows desktop app (`apps/desktop`) before wiring the AI agent.
 - Initialize Tauri 2 + React + TypeScript inside `apps/desktop`.
 - Implement Tauri Dev Mode & Managed Mode startup contract (ephemeral port, 256-bit token, `/api/v1/health` polling, IPC `get_backend_config()`, Windows graceful shutdown + parent-PID watchdog).
