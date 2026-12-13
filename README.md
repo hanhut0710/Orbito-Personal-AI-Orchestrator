@@ -2,8 +2,8 @@
 
 **Orbito** is a local-first desktop application powered by local LLMs (Ollama) that helps individuals manage **goals, projects, milestones, and daily tasks**. Designed as a structured execution product rather than a standalone chatbot, Orbito combines a deterministic desktop workspace with a risk-aware AI agent that understands intent, retrieves relevant context, proposes actions, executes user-approved operations, and tracks progress.
 
-> **Current Status**: **Phase 3 — Milestone 3.1 Complete (Workspace UI & CI)**  
-> The FastAPI modular monolith (`apps/backend`), 11-table SQLite schema + Alembic migrations, SQLite FTS5 memory retrieval, DAG task dependencies, Scoped Reversible Undo engine, React + TypeScript + Tailwind CSS Workspace UI (`apps/desktop`), and GitHub Actions CI are implemented and verified. Next up: **Milestone 3.2 — Tauri 2 Desktop Shell (`apps/desktop/src-tauri`)**.
+> **Current Status**: **Phase 3 Complete — Desktop Shell & Deterministic Workspace UI**  
+> The FastAPI modular monolith (`apps/backend`), 11-table SQLite schema + Alembic migrations, SQLite FTS5 memory retrieval, DAG task dependencies, Scoped Reversible Undo engine, React + TypeScript + Tailwind CSS Workspace UI, Tauri 2 Windows desktop shell (`apps/desktop/src-tauri`), and GitHub Actions CI are implemented and verified. Next up: **Phase 4 — AI Agent Foundation (LangGraph + Ollama)**.
 
 ---
 
@@ -53,9 +53,17 @@ uv run uvicorn orbito.main:create_app --factory --host 127.0.0.1 --port 8765 --r
 - Interactive OpenAPI docs (Dev Mode only): `http://127.0.0.1:8765/docs`
 - Local SQLite data directory defaults to `%APPDATA%\Orbito` on Windows (`~/.local/share/orbito` on Linux/macOS), overridable via `ORBITO_DATA_DIR`.
 
-### 2. Start the Frontend (React + Vite)
+### 2. Start the Frontend or Desktop App (Tauri 2)
 
-In a second terminal:
+**Option A — Native Desktop Window (Tauri 2, Managed Backend or Dev Backend):**
+```powershell
+cd apps/desktop
+npm install
+npm run tauri:dev
+```
+*(In `tauri:dev`, Tauri connects to `127.0.0.1:8765` if your backend is already running, or automatically spawns a managed FastAPI instance on an ephemeral port with a 256-bit `ORBITO_AUTH_TOKEN`.)*
+
+**Option B — Browser Dev Mode (React + Vite only):**
 ```powershell
 cd apps/desktop
 npm install
@@ -73,12 +81,13 @@ uv run mypy src
 uv run pytest -v
 ```
 
-**Frontend (`apps/desktop`):**
+**Frontend & Tauri (`apps/desktop`):**
 ```powershell
 npm run lint
 npm run typecheck
 npm run test
 npm run build
+cd src-tauri; cargo test
 ```
 
 ---

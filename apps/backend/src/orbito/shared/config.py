@@ -37,6 +37,10 @@ class Settings(BaseSettings):
         default=False,
         description="When True, allows Vite dev origin and optional tokenless local development.",
     )
+    parent_pid: int | None = Field(
+        default=None,
+        description="Optional parent Tauri PID monitored to prevent zombie backend processes.",
+    )
     cors_origins: list[str] = Field(
         default_factory=lambda: [
             "http://tauri.localhost",

@@ -1,7 +1,7 @@
 # Orbito — Development Roadmap
 
-> **Document Status**: **Phase 0, Phase 1 & Phase 2 Complete — Ready for Phase 3**  
-> Phase 0, Phase 1, and Phase 2 are **Confirmed** and complete. Phases 3–5 below reflect the confirmed architectural decisions from [ADR-0001](../architecture/decisions/0001-database-domain-schema-and-undo.md) through [ADR-0004](../architecture/decisions/0004-agent-runtime-protocol-risk-and-memory-retrieval.md).
+> **Document Status**: **Phase 0, Phase 1, Phase 2 & Phase 3 Complete — Ready for Phase 4**  
+> Phases 0–3 are **Confirmed** and complete. Phases 4–5 below reflect the confirmed architectural decisions from [ADR-0001](../architecture/decisions/0001-database-domain-schema-and-undo.md) through [ADR-0004](../architecture/decisions/0004-agent-runtime-protocol-risk-and-memory-retrieval.md).
 
 ---
 
@@ -43,16 +43,16 @@
 
 ---
 
-### Phase 3: Desktop Shell & Deterministic Workspace UI *(Next Active Phase — Proposed)*
+### Phase 3: Desktop Shell & Deterministic Workspace UI *(Confirmed — Complete)*
 **Goal**: Deliver a usable local-first Windows desktop app (`apps/desktop`) before wiring the AI agent.
-- Initialize Tauri 2 + React + TypeScript inside `apps/desktop`.
-- Implement Tauri Dev Mode & Managed Mode startup contract (ephemeral port, 256-bit token, `/api/v1/health` polling, IPC `get_backend_config()`, Windows graceful shutdown + parent-PID watchdog).
-- Build core workspace views for `Goals → Projects → Milestones → Tasks`, Standalone/Inbox & Today (`scheduled_date`/`due_date`) views, `Task Dependencies`, `User Preferences`, and `user_action_logs` Undo controls.
-- **Exit Criteria**: User can launch Orbito locally on Windows, manage the full hierarchy and dependencies offline, trigger Scoped Reversible Undo, and persist data reliably in `orbito.db`.
+- Initialized React + TypeScript (strict) + Vite + Tailwind CSS v4 + Vitest + ESLint inside `apps/desktop`, plus GitHub Actions CI (`.github/workflows/ci.yml`).
+- Implemented Tauri 2 desktop shell (`apps/desktop/src-tauri/`) with Dev Mode & Managed Mode startup contract (ephemeral port, 256-bit `ORBITO_AUTH_TOKEN`, `ORBITO_DATA_DIR`, `/api/v1/health` polling, IPC `get_backend_config`, Windows-safe graceful shutdown via `POST /internal/shutdown` + parent-PID watchdog in FastAPI).
+- Built full deterministic workspace UI: Dashboard (Today + Quick Capture + Standalone Inbox + Blocked tabs), Hierarchy (`Goals → Projects → Milestones → Tasks` + progress bars), Task Editor + cross-project DAG Dependencies, Archive-Blocked confirmation modal, Memories Human-in-the-Loop review queue + FTS5 search, Audit & 1-Click Undo, and User Preferences.
+- **Exit Criteria Met**: Verified on Windows with `cargo test` (3/3 passed), live Tauri 2 desktop launch (`npm run tauri:dev`), `vitest` (4/4 passed), `eslint`, `tsc --noEmit`, `vite build`, and full backend suite (23/23 `pytest`, `ruff`, `mypy`).
 
 ---
 
-### Phase 4: AI Agent Foundation (LangGraph + Ollama) *(Proposed)*
+### Phase 4: AI Agent Foundation (LangGraph + Ollama) *(Next Active Phase — Proposed)*
 **Goal**: Introduce safe, inspectable AI orchestration strictly on top of Application Services.
 - Integrate Ollama health checks, model configuration via `user_preferences`, and graceful offline fallback.
 - Wire `agent_checkpoints.db` for LangGraph interrupt/resume state (`thread_id = conversation_id`).

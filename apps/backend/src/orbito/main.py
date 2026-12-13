@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import ctypes
 import os
 import signal
 import threading
+import time
 from collections.abc import Callable
 
 from fastapi import FastAPI, Request
@@ -52,6 +54,46 @@ def _default_shutdown_trigger() -> None:
     timer.start()
 
 
+def _is_process_alive(pid: int) -> bool:
+    """Check whether a process ID is still alive on Windows or POSIX."""
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        synchronize = 0x00100000
+        wait_timeout = 0x00000102
+        windll = getattr(ctypes, "windll", None)
+        if windll is None:
+            return True
+        kernel32 = windll.kernel32
+        handle = kernel32.OpenProcess(synchronize, False, pid)
+        if not handle:
+            return False
+        try:
+            result: int = int(kernel32.WaitForSingleObject(handle, 0))
+            return result == wait_timeout
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def _start_parent_watchdog(parent_pid: int, on_parent_exit: Callable[[], None]) -> None:
+    """Poll parent Tauri PID in a daemon thread so backend exits cleanly if Tauri crashes."""
+
+    def _watch() -> None:
+        while True:
+            time.sleep(2.0)
+            if not _is_process_alive(parent_pid):
+                on_parent_exit()
+                return
+
+    thread = threading.Thread(target=_watch, name="orbito-parent-watchdog", daemon=True)
+    thread.start()
+
+
 def create_app(
     settings: Settings | None = None,
     *,
@@ -62,6 +104,9 @@ def create_app(
     engine = create_sqlite_engine(resolved_settings.orbito_db_path)
     session_factory = create_session_factory(engine)
     on_shutdown = shutdown_callback or _default_shutdown_trigger
+
+    if resolved_settings.parent_pid is not None:
+        _start_parent_watchdog(resolved_settings.parent_pid, on_shutdown)
 
     app = FastAPI(
         title="Orbito Backend API",
