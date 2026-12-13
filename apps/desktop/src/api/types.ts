@@ -1,0 +1,238 @@
+/**
+ * Strict TypeScript DTO contracts mirrored from FastAPI Phase 2 OpenAPI schemas.
+ */
+
+export type HierarchyStatus = "planned" | "active" | "paused" | "completed" | "cancelled";
+export type TaskStatus = "todo" | "in_progress" | "blocked" | "done" | "cancelled";
+export type Priority = "low" | "medium" | "high" | "urgent";
+export type ApprovalMode = "always_ask" | "auto_tier1";
+export type MemoryType = "preference" | "constraint" | "fact" | "project_note";
+export type MemoryStatus = "pending_review" | "active" | "rejected";
+export type UserActionType =
+  | "create"
+  | "update"
+  | "archive"
+  | "unarchive"
+  | "delete"
+  | "add_dep"
+  | "remove_dep"
+  | "undo";
+
+export interface HealthResponse {
+  status: string;
+  service: string;
+  version: string;
+}
+
+export interface Goal {
+  id: string;
+  title: string;
+  description: string | null;
+  status: HierarchyStatus;
+  target_date: string | null;
+  version: number;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface GoalCreate {
+  title: string;
+  description?: string | null;
+  status?: HierarchyStatus;
+  target_date?: string | null;
+}
+
+export interface GoalUpdate {
+  title?: string;
+  description?: string | null;
+  status?: HierarchyStatus;
+  target_date?: string | null;
+}
+
+export interface Project {
+  id: string;
+  goal_id: string | null;
+  title: string;
+  description: string | null;
+  status: HierarchyStatus;
+  priority: Priority;
+  version: number;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ProjectCreate {
+  goal_id?: string | null;
+  title: string;
+  description?: string | null;
+  status?: HierarchyStatus;
+  priority?: Priority;
+}
+
+export interface ProjectUpdate {
+  goal_id?: string | null;
+  title?: string;
+  description?: string | null;
+  status?: HierarchyStatus;
+  priority?: Priority;
+}
+
+export interface Milestone {
+  id: string;
+  project_id: string;
+  title: string;
+  description: string | null;
+  status: HierarchyStatus;
+  target_date: string | null;
+  version: number;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MilestoneCreate {
+  project_id: string;
+  title: string;
+  description?: string | null;
+  status?: HierarchyStatus;
+  target_date?: string | null;
+}
+
+export interface MilestoneUpdate {
+  title?: string;
+  description?: string | null;
+  status?: HierarchyStatus;
+  target_date?: string | null;
+}
+
+export interface Task {
+  id: string;
+  project_id: string | null;
+  milestone_id: string | null;
+  title: string;
+  description: string | null;
+  status: TaskStatus;
+  priority: Priority;
+  scheduled_date: string | null;
+  due_date: string | null;
+  version: number;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+  is_standalone: boolean;
+  is_blocked_by_dependencies: boolean;
+  blocking_task_ids: string[];
+}
+
+export interface TaskCreate {
+  project_id?: string | null;
+  milestone_id?: string | null;
+  title: string;
+  description?: string | null;
+  status?: TaskStatus;
+  priority?: Priority;
+  scheduled_date?: string | null;
+  due_date?: string | null;
+}
+
+export interface TaskUpdate {
+  project_id?: string | null;
+  milestone_id?: string | null;
+  title?: string;
+  description?: string | null;
+  status?: TaskStatus;
+  priority?: Priority;
+  scheduled_date?: string | null;
+  due_date?: string | null;
+}
+
+export interface TaskDependency {
+  task_id: string;
+  depends_on_task_id: string;
+  created_at: string;
+}
+
+export interface DependentTaskSummary {
+  id: string;
+  title: string;
+  status: TaskStatus;
+}
+
+export interface ProgressSummary {
+  entity_type: "goal" | "project" | "milestone";
+  entity_id: string;
+  total_tasks: number;
+  completed_tasks: number;
+  in_progress_tasks: number;
+  blocked_tasks: number;
+  completion_ratio: number;
+}
+
+export interface UserPreferences {
+  id: number;
+  ollama_base_url: string;
+  ollama_model: string;
+  timezone: string;
+  work_day_start: string;
+  work_day_end: string;
+  default_approval_mode: ApprovalMode;
+  updated_at: string;
+}
+
+export interface UserPreferencesUpdate {
+  ollama_base_url?: string;
+  ollama_model?: string;
+  timezone?: string;
+  work_day_start?: string;
+  work_day_end?: string;
+  default_approval_mode?: ApprovalMode;
+}
+
+export interface Memory {
+  id: string;
+  project_id: string | null;
+  source_conversation_id: string | null;
+  content: string;
+  memory_type: MemoryType;
+  status: MemoryStatus;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MemoryCreate {
+  content: string;
+  memory_type?: MemoryType;
+  project_id?: string | null;
+  source_conversation_id?: string | null;
+}
+
+export interface UserActionLog {
+  id: string;
+  batch_id: string | null;
+  action_type: UserActionType;
+  target_entity_type: string;
+  target_entity_id: string;
+  target_title: string | null;
+  after_version: number | null;
+  before_state_json: string | null;
+  after_state_json: string | null;
+  undone_at: string | null;
+  undo_of_log_id: string | null;
+  created_at: string;
+}
+
+export interface UndoResult {
+  undone_log_ids: string[];
+  undo_log_ids: string[];
+  batch_id: string | null;
+}
+
+export interface ApiErrorBody {
+  code?: string;
+  message?: string;
+  detail?: string;
+  details?: Record<string, unknown>;
+}

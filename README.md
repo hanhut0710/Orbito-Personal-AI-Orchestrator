@@ -2,8 +2,8 @@
 
 **Orbito** is a local-first desktop application powered by local LLMs (Ollama) that helps individuals manage **goals, projects, milestones, and daily tasks**. Designed as a structured execution product rather than a standalone chatbot, Orbito combines a deterministic desktop workspace with a risk-aware AI agent that understands intent, retrieves relevant context, proposes actions, executes user-approved operations, and tracks progress.
 
-> **Current Status**: **Phase 2 Complete — Backend Core & Persistence Layer**  
-> The FastAPI modular monolith (`apps/backend`), 11-table SQLite schema + Alembic migrations, SQLite FTS5 memory retrieval, DAG task dependencies, and Scoped Reversible Undo engine are implemented and verified. Next up: **Phase 3 — Desktop Shell & Deterministic Workspace UI (`apps/desktop`)**.
+> **Current Status**: **Phase 3 — Milestone 3.1 Complete (Workspace UI & CI)**  
+> The FastAPI modular monolith (`apps/backend`), 11-table SQLite schema + Alembic migrations, SQLite FTS5 memory retrieval, DAG task dependencies, Scoped Reversible Undo engine, React + TypeScript + Tailwind CSS Workspace UI (`apps/desktop`), and GitHub Actions CI are implemented and verified. Next up: **Milestone 3.2 — Tauri 2 Desktop Shell (`apps/desktop/src-tauri`)**.
 
 ---
 
@@ -12,14 +12,74 @@
 | Layer | Technology |
 |---|---|
 | Desktop runtime | Tauri 2 |
-| Frontend | React + TypeScript |
+| Frontend | React + TypeScript (+ Tailwind CSS v4) |
 | Backend | Python + FastAPI |
 | ORM | SQLAlchemy 2 |
 | Database migrations | Alembic |
-| Local database | SQLite |
+| Local database | SQLite (+ FTS5) |
 | Data validation | Pydantic |
 | Agent orchestration | LangGraph |
 | Local LLM runtime | Ollama |
+
+---
+
+## Running Locally (Dev Mode)
+
+### Prerequisites
+- **Python 3.12+** and **[`uv`](https://docs.astral.sh/uv/)** (for `apps/backend`)
+- **Node.js 22+** and **npm** (for `apps/desktop`)
+
+### 1. Start the Backend (FastAPI + SQLite)
+
+**Windows (PowerShell):**
+```powershell
+cd apps/backend
+uv sync
+$env:ORBITO_DEV_MODE="true"
+uv run alembic upgrade head
+uv run uvicorn orbito.main:create_app --factory --host 127.0.0.1 --port 8765 --reload
+```
+
+**macOS / Linux (Bash):**
+```bash
+cd apps/backend
+uv sync
+export ORBITO_DEV_MODE=true
+uv run alembic upgrade head
+uv run uvicorn orbito.main:create_app --factory --host 127.0.0.1 --port 8765 --reload
+```
+
+- Health check: `http://127.0.0.1:8765/api/v1/health`
+- Interactive OpenAPI docs (Dev Mode only): `http://127.0.0.1:8765/docs`
+- Local SQLite data directory defaults to `%APPDATA%\Orbito` on Windows (`~/.local/share/orbito` on Linux/macOS), overridable via `ORBITO_DATA_DIR`.
+
+### 2. Start the Frontend (React + Vite)
+
+In a second terminal:
+```powershell
+cd apps/desktop
+npm install
+npm run dev
+```
+
+Open **`http://localhost:1420`** in your browser. The Workspace UI connects to `http://127.0.0.1:8765` by default in Browser Dev Mode (configurable via `VITE_API_BASE_URL` and `VITE_ORBITO_AUTH_TOKEN`).
+
+### 3. Run Verification Suites
+
+**Backend (`apps/backend`):**
+```powershell
+uv run ruff check src tests alembic
+uv run mypy src
+uv run pytest -v
+```
+
+**Frontend (`apps/desktop`):**
+```powershell
+npm run lint
+npm run typecheck
+npm run test
+npm run build
+```
 
 ---
 
@@ -38,22 +98,21 @@
 .
 ├── AGENTS.md                                # Primary entry point for AI coding agents
 ├── .agents/
-│   ├── rules/
-│   │   ├── project-context.md               # Always-on product scope & confirmed stack
-│   │   ├── architecture-principles.md       # Modular monolith, local-first, & ADR rules
-│   │   ├── coding-standards.md              # Engineering quality, typing, & verification rules
-│   │   └── ai-agent-engineering.md          # LangGraph, Ollama, tool, risk, & approval rules
+│   ├── rules/                               # Antigravity project rules
 │   └── skills/                              # Reserved for future project-specific skills
+├── .github/
+│   └── workflows/
+│       └── ci.yml                           # Backend & Frontend CI pipeline
+├── apps/
+│   ├── backend/                             # Python + FastAPI modular monolith + Alembic + tests
+│   └── desktop/                             # React + TypeScript + Vite + Tailwind (+ src-tauri in M3.2)
 ├── docs/
-│   ├── product/
-│   │   ├── project-overview.md              # Vision, philosophy, scope, & open product questions
-│   │   └── product-requirements.md          # Confirmed, proposed, unresolved, & future requirements
+│   ├── product/                             # Vision & confirmed MVP requirements
 │   ├── architecture/
 │   │   ├── system-architecture.md           # Hybrid desktop architecture & data flows
-│   │   └── decisions/
-│   │       └── README.md                    # ADR guidelines, template, & baseline index
+│   │   └── decisions/                       # Confirmed ADRs (ADR-0001 to ADR-0004)
 │   ├── database/
-│   │   └── erd.md                           # Initial conceptual domain model & open schema questions
+│   │   └── erd.md                           # Confirmed 11-table MVP schema
 │   └── development/
 │       └── development-roadmap.md           # Phased implementation roadmap & exit gates
 └── README.md
@@ -66,5 +125,5 @@
 - **AI Agent Entry Point**: [`AGENTS.md`](AGENTS.md)
 - **Product Vision & Requirements**: [`docs/product/project-overview.md`](docs/product/project-overview.md), [`docs/product/product-requirements.md`](docs/product/product-requirements.md)
 - **System Architecture & ADRs**: [`docs/architecture/system-architecture.md`](docs/architecture/system-architecture.md), [`docs/architecture/decisions/README.md`](docs/architecture/decisions/README.md)
-- **Initial Conceptual ERD**: [`docs/database/erd.md`](docs/database/erd.md)
+- **Confirmed MVP ERD**: [`docs/database/erd.md`](docs/database/erd.md)
 - **Development Roadmap**: [`docs/development/development-roadmap.md`](docs/development/development-roadmap.md)

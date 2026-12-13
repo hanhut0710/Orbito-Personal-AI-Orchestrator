@@ -28,6 +28,8 @@ build/
 # Frontend (React / TypeScript / Vite)
 node_modules/
 .vite/
+.eslintcache
+coverage/
 *.tsbuildinfo
 apps/desktop/dist/
 
