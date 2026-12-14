@@ -80,3 +80,11 @@ class AuditRepository:
             .order_by(AgentActionLog.created_at.asc(), AgentActionLog.id.asc())
         )
         return list(self._session.scalars(stmt).all())
+
+    def list_agent_actions_by_run(self, run_id: str) -> list[AgentActionLog]:
+        stmt = (
+            select(AgentActionLog)
+            .where(AgentActionLog.run_id == run_id)
+            .order_by(AgentActionLog.created_at.asc(), AgentActionLog.id.asc())
+        )
+        return list(self._session.scalars(stmt).all())

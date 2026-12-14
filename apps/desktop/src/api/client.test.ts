@@ -50,4 +50,34 @@ describe("OrbitoApiClient", () => {
       );
     });
   });
+
+  it("streams typed SSE events via fetch() with Bearer token", async () => {
+    const ssePayload =
+      'event: status_changed\ndata: {"status":"running"}\n\n' +
+      'event: approval_required\ndata: {"proposal_group_id":"grp-1"}\n\n';
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode(ssePayload));
+        controller.close();
+      },
+    });
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(stream, {
+        status: 200,
+        headers: { "Content-Type": "text/event-stream" },
+      }),
+    );
+
+    const client = new OrbitoApiClient("http://127.0.0.1:8765", "sse-token-999");
+    const received: Array<{ event: string; data: Record<string, unknown> }> = [];
+    await client.streamAgentRunEvents("run-1", (evt) => received.push(evt));
+
+    expect(received).toEqual([
+      { event: "status_changed", data: { status: "running" } },
+      { event: "approval_required", data: { proposal_group_id: "grp-1" } },
+    ]);
+    const [, init] = fetchMock.mock.calls[0]!;
+    expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer sse-token-999");
+  });
 });

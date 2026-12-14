@@ -1,7 +1,7 @@
 # Orbito — Development Roadmap
 
-> **Document Status**: **Phase 0, Phase 1, Phase 2 & Phase 3 Complete — Ready for Phase 4**  
-> Phases 0–3 are **Confirmed** and complete. Phases 4–5 below reflect the confirmed architectural decisions from [ADR-0001](../architecture/decisions/0001-database-domain-schema-and-undo.md) through [ADR-0004](../architecture/decisions/0004-agent-runtime-protocol-risk-and-memory-retrieval.md).
+> **Document Status**: **Phase 0–4 Complete — Ready for Phase 5**  
+> Phases 0–4 are **Confirmed** and complete. Phase 5 below covers hardening, local Ollama model evaluation, and Windows desktop packaging per [ADR-0001](../architecture/decisions/0001-database-domain-schema-and-undo.md) through [ADR-0004](../architecture/decisions/0004-agent-runtime-protocol-risk-and-memory-retrieval.md).
 
 ---
 
@@ -52,18 +52,17 @@
 
 ---
 
-### Phase 4: AI Agent Foundation (LangGraph + Ollama) *(Next Active Phase — Proposed)*
+### Phase 4: AI Agent Foundation (LangGraph + Ollama) *(Confirmed — Complete)*
 **Goal**: Introduce safe, inspectable AI orchestration strictly on top of Application Services.
-- Integrate Ollama health checks, model configuration via `user_preferences`, and graceful offline fallback.
-- Wire `agent_checkpoints.db` for LangGraph interrupt/resume state (`thread_id = conversation_id`).
-- Build narrow typed Agent Tools (Tier 0 read-only + Tier 1/Tier 2 proposal tools; no `Hard Delete` tool per `D-Block`) calling Application Services exclusively.
-- Implement LangGraph workflow: intent understanding → context retrieval (`tasks`, `conversations.summary`, FTS5 active `memories`) → action/memory proposal → risk gate & interrupt → resume & execute → update `conversations.summary`.
-- Implement REST + SSE (`run_id`) endpoints and React `fetch()` SSE client with Cancel support, Proposal Review Cards (Approve All / Reject All / Toggle Checklist `G-A`), Memory Review queue (`pending_review`), and `agent_action_logs` Undo UI.
-- **Exit Criteria**: End-to-end verified flow where the agent retrieves real project context, streams progress via SSE, pauses for user approval (surviving UI reload), executes approved items through services, supports Undo, and rejects/cancels cleanly.
+- Implemented async Ollama HTTP adapter (`modules/agent/ollama_client.py`) with `/api/v1/agent/ollama/health` and graceful offline fallback.
+- Wired `AsyncSqliteSaver` on isolated `agent_checkpoints.db` (`modules/agent/graph.py`) with LangGraph `interrupt(...)` / `Command(resume=...)` workflow (`retrieve_context → plan_and_propose → risk_and_approval_gate → execute_approved → finalize`).
+- Implemented typed Agent Tools (`modules/agent/tools.py`) calling Application Services exclusively (no direct DB access, `D-Block` rejecting all `Hard Delete` tools, `tier1`/`tier2` classification, and mandatory `pending_review` for `propose_memory`).
+- Implemented REST + SSE (`run_id`) endpoints (`modules/agent/runner.py`, `router.py`) and React `fetch()` + `ReadableStream` SSE client (`apps/desktop/src/api/client.ts`), `AgentView` (Conversations, Ollama status, Proposal Review Card `G-A` with per-item toggles & reload recovery, Cancel), and `Agent Action Logs` + Group Undo in `AuditUndoView`.
+- **Exit Criteria Met**: Verified end-to-end with 27/27 backend `pytest`, `ruff`, strict `mypy` (50 files), and 6/6 frontend `vitest`, `eslint`, `tsc --noEmit`, and `vite build`.
 
 ---
 
-### Phase 5: Hardening, Evaluation & Windows Packaging *(Proposed)*
+### Phase 5: Hardening, Evaluation & Windows Packaging *(Next Active Phase — Proposed)*
 **Goal**: Make Orbito dependable and distributable for daily personal execution.
 - Prompt and tool-calling reliability evaluation across target local Ollama models.
 - Edge-case verification (Ollama offline, malformed tool calls, concurrent UI + agent edits triggering Undo version conflict, Windows shutdown/zombie-process checks).

@@ -3,7 +3,15 @@
  */
 
 import type {
+  AgentActionLog,
+  AgentDecisionKind,
+  AgentRunStart,
+  AgentRunState,
+  AgentSseEvent,
   ApiErrorBody,
+  Conversation,
+  ConversationCreate,
+  ConversationMessage,
   Goal,
   GoalCreate,
   GoalUpdate,
@@ -13,6 +21,7 @@ import type {
   Milestone,
   MilestoneCreate,
   MilestoneUpdate,
+  OllamaHealth,
   ProgressSummary,
   Project,
   ProjectCreate,
@@ -319,5 +328,148 @@ export class OrbitoApiClient {
     return this.request<UndoResult>(`/api/v1/audit/user-actions/${logId}/undo`, {
       method: "POST",
     });
+  }
+
+  listAgentActions(limit = 50, approvalStatus?: string): Promise<AgentActionLog[]> {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (approvalStatus) params.set("approval_status", approvalStatus);
+    return this.request<AgentActionLog[]>(`/api/v1/audit/agent-actions?${params.toString()}`);
+  }
+
+  undoAgentAction(logId: string): Promise<UndoResult> {
+    return this.request<UndoResult>(`/api/v1/audit/agent-actions/${logId}/undo`, {
+      method: "POST",
+    });
+  }
+
+  undoAgentProposalGroup(proposalGroupId: string): Promise<UndoResult> {
+    return this.request<UndoResult>(
+      `/api/v1/audit/agent-proposal-groups/${proposalGroupId}/undo`,
+      { method: "POST" },
+    );
+  }
+
+  // --- Conversations ---
+  listConversations(includeArchived = false): Promise<Conversation[]> {
+    return this.request<Conversation[]>(
+      `/api/v1/conversations?include_archived=${String(includeArchived)}`,
+    );
+  }
+
+  createConversation(payload: ConversationCreate): Promise<Conversation> {
+    return this.request<Conversation>("/api/v1/conversations", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  }
+
+  deleteConversation(conversationId: string): Promise<void> {
+    return this.request<void>(`/api/v1/conversations/${conversationId}`, { method: "DELETE" });
+  }
+
+  listConversationMessages(conversationId: string): Promise<ConversationMessage[]> {
+    return this.request<ConversationMessage[]>(
+      `/api/v1/conversations/${conversationId}/messages`,
+    );
+  }
+
+  // --- AI Agent (REST + fetch() SSE per ADR-0004) ---
+  getOllamaHealth(): Promise<OllamaHealth> {
+    return this.request<OllamaHealth>("/api/v1/agent/ollama/health");
+  }
+
+  startAgentRun(conversationId: string, prompt: string): Promise<AgentRunStart> {
+    return this.request<AgentRunStart>(`/api/v1/conversations/${conversationId}/runs`, {
+      method: "POST",
+      body: JSON.stringify({ prompt }),
+    });
+  }
+
+  getAgentRun(runId: string): Promise<AgentRunState> {
+    return this.request<AgentRunState>(`/api/v1/agent/runs/${runId}`);
+  }
+
+  submitAgentDecision(
+    runId: string,
+    decision: AgentDecisionKind,
+    selectedLogIds: string[] = [],
+  ): Promise<AgentRunState> {
+    return this.request<AgentRunState>(`/api/v1/agent/runs/${runId}/decision`, {
+      method: "POST",
+      body: JSON.stringify({ decision, selected_log_ids: selectedLogIds }),
+    });
+  }
+
+  cancelAgentRun(runId: string): Promise<AgentRunState> {
+    return this.request<AgentRunState>(`/api/v1/agent/runs/${runId}/cancel`, {
+      method: "POST",
+    });
+  }
+
+  /**
+   * Consume typed SSE events using fetch() + ReadableStream so ORBITO_AUTH_TOKEN can be
+   * sent in the Authorization header (browser EventSource cannot attach custom headers).
+   */
+  async streamAgentRunEvents(
+    runId: string,
+    onEvent: (evt: AgentSseEvent) => void,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const headers = new Headers({ Accept: "text/event-stream" });
+    if (this.token) {
+      headers.set("Authorization", `Bearer ${this.token}`);
+    }
+    const response = await fetch(`${this.baseUrl}/api/v1/agent/runs/${runId}/events`, {
+      method: "GET",
+      headers,
+      signal,
+    });
+    if (!response.ok) {
+      throw new OrbitoApiError(
+        `SSE stream failed (${response.status})`,
+        response.status,
+        "sse_error",
+      );
+    }
+    if (!response.body) return;
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let buffer = "";
+
+    const flushFrame = (rawFrame: string) => {
+      let eventName = "message";
+      const dataLines: string[] = [];
+      for (const line of rawFrame.split(/\r?\n/)) {
+        if (line.startsWith("event:")) {
+          eventName = line.slice(6).trim();
+        } else if (line.startsWith("data:")) {
+          dataLines.push(line.slice(5).trim());
+        }
+      }
+      if (dataLines.length === 0) return;
+      try {
+        const parsed = JSON.parse(dataLines.join("\n")) as Record<string, unknown>;
+        onEvent({ event: eventName, data: parsed });
+      } catch {
+        onEvent({ event: eventName, data: { raw: dataLines.join("\n") } });
+      }
+    };
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const parts = buffer.split(/\r?\n\r?\n/);
+        buffer = parts.pop() ?? "";
+        for (const frame of parts) {
+          if (frame.trim()) flushFrame(frame);
+        }
+      }
+      if (buffer.trim()) flushFrame(buffer);
+    } finally {
+      reader.releaseLock();
+    }
   }
 }

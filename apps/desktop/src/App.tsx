@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import {
+  Bot,
   Brain,
   FolderKanban,
   History,
@@ -12,11 +13,14 @@ import {
 import { OrbitoApiClient, OrbitoApiError } from "./api/client";
 import { resolveBackendConfig } from "./api/config";
 import type {
+  AgentActionLog,
+  Conversation,
   DependentTaskSummary,
   Goal,
   Memory,
   MemoryType,
   Milestone,
+  OllamaHealth,
   Priority,
   Project,
   Task,
@@ -25,6 +29,7 @@ import type {
   UserPreferences,
   UserPreferencesUpdate,
 } from "./api/types";
+import { AgentView } from "./components/AgentView";
 import { ArchiveBlockedModal } from "./components/ArchiveBlockedModal";
 import { AuditUndoView } from "./components/AuditUndoView";
 import { DashboardView } from "./components/DashboardView";
@@ -33,7 +38,7 @@ import { MemoriesView } from "./components/MemoriesView";
 import { PreferencesView } from "./components/PreferencesView";
 import { TaskEditorModal } from "./components/TaskEditorModal";
 
-type NavSection = "dashboard" | "hierarchy" | "memories" | "audit" | "preferences";
+type NavSection = "dashboard" | "hierarchy" | "agent" | "memories" | "audit" | "preferences";
 
 interface AppProps {
   /** Optional injected client used by automated tests. */
@@ -65,7 +70,10 @@ export function App({ injectedClient, todayOverride }: AppProps = {}) {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [pendingMemories, setPendingMemories] = useState<Memory[]>([]);
   const [activeMemories, setActiveMemories] = useState<Memory[]>([]);
+  const [conversations, setConversations] = useState<Conversation[]>([]);
   const [userLogs, setUserLogs] = useState<UserActionLog[]>([]);
+  const [agentLogs, setAgentLogs] = useState<AgentActionLog[]>([]);
+  const [ollamaHealth, setOllamaHealth] = useState<OllamaHealth | null>(null);
   const [preferences, setPreferences] = useState<UserPreferences | null>(null);
 
   const [editingTask, setEditingTask] = useState<Task | null>(null);
@@ -106,24 +114,31 @@ export function App({ injectedClient, todayOverride }: AppProps = {}) {
     try {
       await client.health();
       setBackendStatus("online");
-      const [g, p, m, t, pendingMem, activeMem, logs, prefs] = await Promise.all([
-        client.listGoals(false),
-        client.listProjects(false),
-        client.listMilestones(undefined, false),
-        client.listTasks({ includeArchived: false }),
-        client.listMemories({ status: "pending_review" }),
-        client.searchMemories(""),
-        client.listUserActions(50),
-        client.getPreferences(),
-      ]);
+      const [g, p, m, t, pendingMem, activeMem, convs, logs, aLogs, prefs, oHealth] =
+        await Promise.all([
+          client.listGoals(false),
+          client.listProjects(false),
+          client.listMilestones(undefined, false),
+          client.listTasks({ includeArchived: false }),
+          client.listMemories({ status: "pending_review" }),
+          client.searchMemories(""),
+          client.listConversations(false),
+          client.listUserActions(50),
+          client.listAgentActions(50),
+          client.getPreferences(),
+          client.getOllamaHealth().catch(() => null),
+        ]);
       setGoals(g);
       setProjects(p);
       setMilestones(m);
       setTasks(t);
       setPendingMemories(pendingMem);
       setActiveMemories(activeMem);
+      setConversations(convs);
       setUserLogs(logs);
+      setAgentLogs(aLogs);
       setPreferences(prefs);
+      setOllamaHealth(oHealth);
     } catch (err: unknown) {
       setBackendStatus("offline");
       setBanner({
@@ -187,6 +202,10 @@ export function App({ injectedClient, todayOverride }: AppProps = {}) {
       log.action_type !== "undo",
   );
 
+  const pendingApprovalCount = agentLogs.filter(
+    (log) => log.approval_status === "awaiting_approval",
+  ).length;
+
   return (
     <div className="flex min-h-screen bg-slate-50 text-slate-900">
       {/* Sidebar */}
@@ -201,6 +220,7 @@ export function App({ injectedClient, todayOverride }: AppProps = {}) {
             [
               ["dashboard", "Dashboard", LayoutDashboard, null],
               ["hierarchy", "Goals & Projects", FolderKanban, null],
+              ["agent", "AI Agent", Bot, pendingApprovalCount > 0 ? pendingApprovalCount : null],
               [
                 "memories",
                 "Memories",
@@ -385,6 +405,18 @@ export function App({ injectedClient, todayOverride }: AppProps = {}) {
             />
           )}
 
+          {activeNav === "agent" && client && (
+            <AgentView
+              client={client}
+              conversations={conversations}
+              agentLogs={agentLogs}
+              goals={goals}
+              projects={projects}
+              ollamaHealth={ollamaHealth}
+              onWorkspaceMutated={refreshWorkspace}
+            />
+          )}
+
           {activeNav === "memories" && client && (
             <MemoriesView
               pendingMemories={pendingMemories}
@@ -431,11 +463,22 @@ export function App({ injectedClient, todayOverride }: AppProps = {}) {
 
           {activeNav === "audit" && client && (
             <AuditUndoView
-              logs={userLogs}
-              onUndoLog={async (logId) => {
+              userLogs={userLogs}
+              agentLogs={agentLogs}
+              onUndoUserLog={async (logId) => {
                 await runAction(async () => {
                   await client.undoUserAction(logId);
                 }, "Action undone successfully.");
+              }}
+              onUndoAgentLog={async (logId) => {
+                await runAction(async () => {
+                  await client.undoAgentAction(logId);
+                }, "Agent action undone successfully.");
+              }}
+              onUndoAgentGroup={async (groupId) => {
+                await runAction(async () => {
+                  await client.undoAgentProposalGroup(groupId);
+                }, "Agent proposal group undone atomically.");
               }}
             />
           )}

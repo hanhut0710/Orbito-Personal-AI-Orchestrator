@@ -7,13 +7,17 @@ import os
 import signal
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import AsyncGenerator, Callable
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from orbito.modules.agent.ollama_client import OllamaClientProtocol
+from orbito.modules.agent.router import router as agent_router
+from orbito.modules.agent.runner import AgentRunManager
 from orbito.modules.audit.router import router as audit_router
 from orbito.modules.conversations.router import router as conversations_router
 from orbito.modules.memories.router import router as memories_router
@@ -98,15 +102,28 @@ def create_app(
     settings: Settings | None = None,
     *,
     shutdown_callback: Callable[[], None] | None = None,
+    ollama_client: OllamaClientProtocol | None = None,
 ) -> FastAPI:
     """Create and configure the Orbito FastAPI modular monolith application."""
     resolved_settings = settings or get_settings()
     engine = create_sqlite_engine(resolved_settings.orbito_db_path)
     session_factory = create_session_factory(engine)
     on_shutdown = shutdown_callback or _default_shutdown_trigger
+    agent_runner = AgentRunManager(
+        session_factory=session_factory,
+        checkpoints_db_path=resolved_settings.checkpoints_db_path,
+        ollama_client=ollama_client,
+    )
 
     if resolved_settings.parent_pid is not None:
         _start_parent_watchdog(resolved_settings.parent_pid, on_shutdown)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
+        try:
+            yield
+        finally:
+            await agent_runner.close()
 
     app = FastAPI(
         title="Orbito Backend API",
@@ -114,11 +131,13 @@ def create_app(
         docs_url="/docs" if resolved_settings.dev_mode else None,
         redoc_url="/redoc" if resolved_settings.dev_mode else None,
         openapi_url="/openapi.json" if resolved_settings.dev_mode else None,
+        lifespan=lifespan,
     )
 
     app.state.settings = resolved_settings
     app.state.engine = engine
     app.state.session_factory = session_factory
+    app.state.agent_runner = agent_runner
 
     app.add_middleware(
         CORSMiddleware,
@@ -154,6 +173,7 @@ def create_app(
     app.include_router(conversations_router)
     app.include_router(memories_router)
     app.include_router(audit_router)
+    app.include_router(agent_router)
 
     return app
 

@@ -236,3 +236,105 @@ export interface ApiErrorBody {
   detail?: string;
   details?: Record<string, unknown>;
 }
+
+// --- Conversations & AI Agent (Phase 4) ---
+
+export type MessageRole = "user" | "assistant" | "system";
+export type AgentRiskLevel = "tier0" | "tier1" | "tier2";
+export type AgentApprovalStatus =
+  | "proposed"
+  | "awaiting_approval"
+  | "approved"
+  | "rejected"
+  | "executed"
+  | "failed";
+export type AgentRunStatus =
+  | "queued"
+  | "running"
+  | "awaiting_approval"
+  | "resuming"
+  | "completed"
+  | "failed"
+  | "cancelled";
+export type AgentDecisionKind = "approve_all" | "approve_selected" | "reject_all";
+
+export interface Conversation {
+  id: string;
+  goal_id: string | null;
+  project_id: string | null;
+  title: string;
+  summary: string | null;
+  summary_updated_at: string | null;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ConversationCreate {
+  title: string;
+  goal_id?: string | null;
+  project_id?: string | null;
+}
+
+export interface ConversationMessage {
+  id: string;
+  conversation_id: string;
+  role: MessageRole;
+  content: string;
+  proposal_group_id: string | null;
+  created_at: string;
+}
+
+export interface AgentActionLog {
+  id: string;
+  conversation_id: string | null;
+  run_id: string;
+  proposal_group_id: string;
+  tool_name: string;
+  action_type: string;
+  risk_level: AgentRiskLevel;
+  approval_status: AgentApprovalStatus;
+  target_entity_type: string;
+  target_entity_id: string | null;
+  target_title: string | null;
+  after_version: number | null;
+  request_payload_json: string;
+  before_state_json: string | null;
+  after_state_json: string | null;
+  error_message: string | null;
+  decided_at: string | null;
+  executed_at: string | null;
+  undone_at: string | null;
+  undo_of_log_id: string | null;
+  created_at: string;
+}
+
+export interface OllamaHealth {
+  online: boolean;
+  base_url: string;
+  configured_model: string;
+  available_models: string[];
+  model_available: boolean;
+  error: string | null;
+}
+
+export interface AgentRunStart {
+  run_id: string;
+  conversation_id: string;
+  status: AgentRunStatus;
+}
+
+export interface AgentRunState {
+  run_id: string;
+  conversation_id: string;
+  status: AgentRunStatus;
+  proposal_group_id: string | null;
+  assistant_message: string | null;
+  proposals: AgentActionLog[];
+  error: string | null;
+}
+
+export interface AgentSseEvent {
+  event: string;
+  data: Record<string, unknown>;
+}

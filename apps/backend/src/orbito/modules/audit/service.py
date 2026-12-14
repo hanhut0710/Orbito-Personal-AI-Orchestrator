@@ -145,3 +145,45 @@ class AuditService:
             approval_status=approval_status,
         )
         return [AgentActionLogResponse.model_validate(row) for row in rows]
+
+    def list_agent_actions_by_run(self, run_id: str) -> list[AgentActionLogResponse]:
+        rows = self._repo.list_agent_actions_by_run(run_id)
+        return [AgentActionLogResponse.model_validate(row) for row in rows]
+
+    def update_agent_action_status(
+        self,
+        log_id: str,
+        *,
+        approval_status: AgentApprovalStatus,
+        target_entity_id: str | None = None,
+        target_title: str | None = None,
+        after_version: int | None = None,
+        before_state: dict[str, Any] | None = None,
+        after_state: dict[str, Any] | None = None,
+        error_message: str | None = None,
+        decided_at: str | None = None,
+        executed_at: str | None = None,
+    ) -> AgentActionLogResponse | None:
+        """Update an AgentActionLog's lifecycle state within the caller's transaction."""
+        entry = self._repo.get_agent_action(log_id)
+        if entry is None:
+            return None
+        entry.approval_status = approval_status
+        if target_entity_id is not None:
+            entry.target_entity_id = target_entity_id
+        if target_title is not None:
+            entry.target_title = target_title
+        if after_version is not None:
+            entry.after_version = after_version
+        if before_state is not None:
+            entry.before_state_json = serialize_state(before_state)
+        if after_state is not None:
+            entry.after_state_json = serialize_state(after_state)
+        if error_message is not None:
+            entry.error_message = error_message
+        if decided_at is not None:
+            entry.decided_at = decided_at
+        if executed_at is not None:
+            entry.executed_at = executed_at
+        self._session.flush()
+        return AgentActionLogResponse.model_validate(entry)

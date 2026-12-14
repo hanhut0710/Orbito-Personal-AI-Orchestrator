@@ -2,7 +2,15 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { OrbitoApiClient, OrbitoApiError } from "./api/client";
-import type { Memory, Task, UserActionLog, UserPreferences } from "./api/types";
+import type {
+  AgentActionLog,
+  Conversation,
+  Memory,
+  OllamaHealth,
+  Task,
+  UserActionLog,
+  UserPreferences,
+} from "./api/types";
 import { App } from "./App";
 
 const TODAY = "2026-12-13";
@@ -84,6 +92,101 @@ const SAMPLE_PREFS: UserPreferences = {
   updated_at: "2026-12-13T01:00:00Z",
 };
 
+const SAMPLE_CONVERSATIONS: Conversation[] = [
+  {
+    id: "conv-1",
+    goal_id: null,
+    project_id: null,
+    title: "Daily Planning",
+    summary: "Planning Phase 4 tasks.",
+    summary_updated_at: "2026-12-13T01:00:00Z",
+    archived_at: null,
+    created_at: "2026-12-13T01:00:00Z",
+    updated_at: "2026-12-13T01:00:00Z",
+  },
+];
+
+const SAMPLE_AGENT_LOGS: AgentActionLog[] = [
+  {
+    id: "alog-1",
+    conversation_id: "conv-1",
+    run_id: "run-1",
+    proposal_group_id: "grp-pending",
+    tool_name: "create_task",
+    action_type: "create",
+    risk_level: "tier2",
+    approval_status: "awaiting_approval",
+    target_entity_type: "task",
+    target_entity_id: null,
+    target_title: "Keep This Task",
+    after_version: null,
+    request_payload_json: '{"title":"Keep This Task"}',
+    before_state_json: null,
+    after_state_json: null,
+    error_message: null,
+    decided_at: null,
+    executed_at: null,
+    undone_at: null,
+    undo_of_log_id: null,
+    created_at: "2026-12-13T02:00:00Z",
+  },
+  {
+    id: "alog-2",
+    conversation_id: "conv-1",
+    run_id: "run-1",
+    proposal_group_id: "grp-pending",
+    tool_name: "create_task",
+    action_type: "create",
+    risk_level: "tier2",
+    approval_status: "awaiting_approval",
+    target_entity_type: "task",
+    target_entity_id: null,
+    target_title: "Skip This Task",
+    after_version: null,
+    request_payload_json: '{"title":"Skip This Task"}',
+    before_state_json: null,
+    after_state_json: null,
+    error_message: null,
+    decided_at: null,
+    executed_at: null,
+    undone_at: null,
+    undo_of_log_id: null,
+    created_at: "2026-12-13T02:00:01Z",
+  },
+  {
+    id: "alog-exec",
+    conversation_id: "conv-1",
+    run_id: "run-0",
+    proposal_group_id: "grp-done-123",
+    tool_name: "create_task",
+    action_type: "create",
+    risk_level: "tier1",
+    approval_status: "executed",
+    target_entity_type: "task",
+    target_entity_id: "t-99",
+    target_title: "Agent Executed Task",
+    after_version: 1,
+    request_payload_json: '{"title":"Agent Executed Task"}',
+    before_state_json: null,
+    after_state_json: '{"id":"t-99"}',
+    error_message: null,
+    decided_at: "2026-12-13T01:05:00Z",
+    executed_at: "2026-12-13T01:05:01Z",
+    undone_at: null,
+    undo_of_log_id: null,
+    created_at: "2026-12-13T01:05:00Z",
+  },
+];
+
+const SAMPLE_OLLAMA_HEALTH: OllamaHealth = {
+  online: true,
+  base_url: "http://127.0.0.1:11434",
+  configured_model: "qwen2.5:7b",
+  available_models: ["qwen2.5:7b"],
+  model_available: true,
+  error: null,
+};
+
 function createStubClient(): OrbitoApiClient {
   const client = new OrbitoApiClient("http://127.0.0.1:8765", null);
   vi.spyOn(client, "health").mockResolvedValue({
@@ -97,8 +200,21 @@ function createStubClient(): OrbitoApiClient {
   vi.spyOn(client, "listTasks").mockResolvedValue(SAMPLE_TASKS);
   vi.spyOn(client, "listMemories").mockResolvedValue(SAMPLE_PENDING_MEMORIES);
   vi.spyOn(client, "searchMemories").mockResolvedValue([]);
+  vi.spyOn(client, "listConversations").mockResolvedValue(SAMPLE_CONVERSATIONS);
+  vi.spyOn(client, "listConversationMessages").mockResolvedValue([]);
   vi.spyOn(client, "listUserActions").mockResolvedValue(SAMPLE_LOGS);
+  vi.spyOn(client, "listAgentActions").mockResolvedValue(SAMPLE_AGENT_LOGS);
   vi.spyOn(client, "getPreferences").mockResolvedValue(SAMPLE_PREFS);
+  vi.spyOn(client, "getOllamaHealth").mockResolvedValue(SAMPLE_OLLAMA_HEALTH);
+  vi.spyOn(client, "getAgentRun").mockResolvedValue({
+    run_id: "run-1",
+    conversation_id: "conv-1",
+    status: "awaiting_approval",
+    proposal_group_id: "grp-pending",
+    assistant_message: "Proposed 2 tasks.",
+    proposals: SAMPLE_AGENT_LOGS.slice(0, 2),
+    error: null,
+  });
   return client;
 }
 
@@ -154,5 +270,47 @@ describe("Orbito App Workspace", () => {
     expect(await screen.findByText("Deleted Task")).toBeInTheDocument();
     expect(screen.getByText("Irreversible")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Undo" })).toBeInTheDocument();
+  });
+
+  it("restores pending Proposal Review Card (G-A), toggles item, and supports Agent Group Undo", async () => {
+    const client = createStubClient();
+    const decisionSpy = vi.spyOn(client, "submitAgentDecision").mockResolvedValue({
+      run_id: "run-1",
+      conversation_id: "conv-1",
+      status: "completed",
+      proposal_group_id: "grp-pending",
+      assistant_message: "Done.",
+      proposals: [],
+      error: null,
+    });
+    const undoGroupSpy = vi.spyOn(client, "undoAgentProposalGroup").mockResolvedValue({
+      undone_log_ids: ["alog-exec"],
+      undo_log_ids: ["ulog-1"],
+      batch_id: "grp-done-123",
+    });
+
+    render(<App injectedClient={client} todayOverride={TODAY} />);
+    await screen.findByText("Review Phase 3 UI");
+
+    // Open AI Agent tab -> Proposal Review Card is automatically restored from persisted run
+    fireEvent.click(screen.getByRole("button", { name: /AI Agent/i }));
+    expect(await screen.findByText("Keep This Task")).toBeInTheDocument();
+    expect(screen.getByText("Skip This Task")).toBeInTheDocument();
+
+    // Deselect "Skip This Task" and click Approve Selected (1)
+    fireEvent.click(screen.getByRole("button", { name: "Toggle proposal Skip This Task" }));
+    fireEvent.click(screen.getByRole("button", { name: "Approve Selected (1)" }));
+    await waitFor(() => {
+      expect(decisionSpy).toHaveBeenCalledWith("run-1", "approve_selected", ["alog-1"]);
+    });
+
+    // Switch to Audit & Undo -> Agent Action Logs -> Undo Group
+    fireEvent.click(screen.getByRole("button", { name: /Audit & Undo/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Agent Action Logs/i }));
+    expect(await screen.findByText("Agent Executed Task")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Undo Group" }));
+    await waitFor(() => {
+      expect(undoGroupSpy).toHaveBeenCalledWith("grp-done-123");
+    });
   });
 });

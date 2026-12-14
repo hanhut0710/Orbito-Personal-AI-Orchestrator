@@ -93,13 +93,22 @@ def _snapshot_task(t: Task) -> dict[str, Any]:
     }
 
 
+class _NullAuditService:
+    """No-op user audit sink used when AI agent tools log to agent_action_logs instead."""
+
+    def record_user_action(self, **_kwargs: Any) -> None:
+        return None
+
+
 class PlanningService:
     """Owns all business invariants, DAG cycle detection, and transactional audit logging."""
 
-    def __init__(self, session: Session) -> None:
+    def __init__(self, session: Session, *, record_user_log: bool = True) -> None:
         self._session = session
         self._repo = PlanningRepository(session)
-        self._audit = AuditService(session)
+        self._audit: AuditService | _NullAuditService = (
+            AuditService(session) if record_user_log else _NullAuditService()
+        )
 
     # ------------------------------------------------------------------
     # Goals

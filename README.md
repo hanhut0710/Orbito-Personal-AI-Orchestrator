@@ -2,8 +2,8 @@
 
 **Orbito** is a local-first desktop application powered by local LLMs (Ollama) that helps individuals manage **goals, projects, milestones, and daily tasks**. Designed as a structured execution product rather than a standalone chatbot, Orbito combines a deterministic desktop workspace with a risk-aware AI agent that understands intent, retrieves relevant context, proposes actions, executes user-approved operations, and tracks progress.
 
-> **Current Status**: **Phase 3 Complete — Desktop Shell & Deterministic Workspace UI**  
-> The FastAPI modular monolith (`apps/backend`), 11-table SQLite schema + Alembic migrations, SQLite FTS5 memory retrieval, DAG task dependencies, Scoped Reversible Undo engine, React + TypeScript + Tailwind CSS Workspace UI, Tauri 2 Windows desktop shell (`apps/desktop/src-tauri`), and GitHub Actions CI are implemented and verified. Next up: **Phase 4 — AI Agent Foundation (LangGraph + Ollama)**.
+> **Current Status**: **Phase 4 Complete — AI Agent Foundation (LangGraph + Ollama)**  
+> The FastAPI modular monolith (`apps/backend`), 11-table SQLite schema + Alembic migrations, SQLite FTS5 memory retrieval, DAG task dependencies, Scoped Reversible Undo engine, LangGraph + Ollama AI Agent runtime (`agent_checkpoints.db`, REST + SSE, `D-Block`, `G-A` Toggle Proposal Cards), React + TypeScript + Tailwind CSS Workspace UI, Tauri 2 Windows desktop shell (`apps/desktop/src-tauri`), and GitHub Actions CI are implemented and verified. Next up: **Phase 5 — Hardening, Evaluation & Windows Packaging**.
 
 ---
 
