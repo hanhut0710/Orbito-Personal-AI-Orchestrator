@@ -1,6 +1,6 @@
 # Orbito — Project Overview
 
-> **Document Status**: Foundation Draft  
+> **Document Status**: Updated for [ADR-0005](../architecture/decisions/0005-gemini-api-llm-runtime-and-credential-storage.md)  
 > This document separates **Confirmed Decisions**, **Proposed Designs**, **Unresolved Questions**, and **Future Considerations** so assumptions are never treated as settled requirements.
 
 ---
@@ -9,7 +9,7 @@
 
 - **Project Name**: Orbito
 - **Product Category**: Personal Project Execution Agent
-- **Form Factor**: Local-first desktop application powered by local LLMs (Ollama)
+- **Form Factor**: Local-first desktop application (SQLite storage) powered by LangGraph + Google Gemini API (BYOK, per [ADR-0005](../architecture/decisions/0005-gemini-api-llm-runtime-and-credential-storage.md))
 - **Core Purpose**: Help an individual manage **goals, projects, milestones, and daily tasks** with an AI agent that can:
   1. Understand user intentions.
   2. Retrieve relevant personal project context.
@@ -24,14 +24,14 @@ Orbito must be built as a **real software product, not merely a chatbot interfac
 
 - **Structured Workspace First**: Users must be able to inspect, create, organize, and track goals, projects, milestones, and tasks directly in a reliable desktop UI—even without invoking the AI agent.
 - **Agent as Execution Partner**: The AI agent enhances planning and execution by proposing structured changes against the real domain model, subject to validation, risk checks, and explicit user approval.
-- **Local-First Ownership**: User work data lives locally in SQLite and remains usable without relying on cloud services.
+- **Local-First Ownership**: User work data lives locally in SQLite and all manual project execution workflows remain 100% usable offline; the AI agent connects externally only to Google Gemini API using the user's own API key (stored in Windows Credential Manager).
 
 ---
 
 ## 2. Confirmed Scope Boundaries
 
 ### Included in Initial Direction
-- Local-first desktop app using Tauri 2, React + TypeScript, Python + FastAPI, SQLAlchemy 2, Alembic, SQLite, Pydantic, LangGraph, and Ollama.
+- Local-first desktop app using Tauri 2, React + TypeScript, Python + FastAPI, SQLAlchemy 2, Alembic, SQLite, Pydantic, LangGraph, Google Gemini API (BYOK via `httpx`), and `keyring` (Windows Credential Manager).
 - Single-user personal execution workflows centered on `Goals → Projects → Milestones → Tasks` plus supporting domain concepts (`Task Dependencies`, `User Preferences`, `Conversations`, `Memories`, `Action Logs`).
 - Safe, auditable AI agent actions mediated strictly through Tools and Application Services.
 
@@ -60,15 +60,12 @@ Orbito must be built as a **real software product, not merely a chatbot interfac
 
 ---
 
-## 4. Unresolved Questions
+## 4. Resolved Baseline Questions
 
-The following product questions need human confirmation before MVP feature design:
-
-1. **Primary Daily Workflow**: What is the user's "home" view on launch (e.g., Today's Execution Dashboard, Active Projects Board, or Split Workspace + Agent Panel)?
-2. **Agent Autonomy Defaults**: Which low-risk operations (if any) may execute automatically versus always requiring one-click confirmation?
-3. **Memory UX**: How visible and editable should `Memories` be to the user (explicit confirmation before saving vs. automatic extraction with review/delete controls)?
-4. **Offline/Model Setup UX**: How should Orbito guide a user who has not yet installed Ollama or downloaded a local model?
-5. **Target Local Model Baseline**: What minimum Ollama model class (e.g., 7B–8B vs. 14B+ parameter models) should Orbito target for reliable structured tool calling?
+1. **Primary Daily Workflow**: Implemented in Phase 3 (Today Execution Dashboard default launch view + Hierarchy, Memories, Audit/Undo, Agent, Preferences).
+2. **Agent Autonomy Defaults**: Confirmed in [ADR-0004](../architecture/decisions/0004-agent-runtime-protocol-risk-and-memory-retrieval.md) (Tier 1 default-ask with opt-in `auto_tier1`; `memories` always human-in-the-loop; Tier 2 always ask; Tier 3 `D-Block`).
+3. **Memory UX**: Confirmed in [ADR-0001](../architecture/decisions/0001-database-domain-schema-and-undo.md) & [ADR-0004](../architecture/decisions/0004-agent-runtime-protocol-risk-and-memory-retrieval.md) (`pending_review → active/rejected` review queue + SQLite FTS5 search).
+4. **LLM Runtime & Setup UX**: Confirmed in [ADR-0005](../architecture/decisions/0005-gemini-api-llm-runtime-and-credential-storage.md) — Google Gemini API (BYOK, default `gemini-3.5-flash-lite`) with API key stored securely in Windows Credential Manager via Preferences UI.
 
 ---
 
@@ -80,4 +77,4 @@ Capabilities intentionally deferred beyond the initial local-first scope:
 - **Backup & Export**: Local export/import (e.g., JSON/Markdown) or optional user-controlled backups.
 - **Multi-Device Sync**: Conflict-aware synchronization across devices if ever approved in a later phase.
 - **External Integrations**: Calendar, Git/issue tracker, or notification integrations.
-- **Cloud LLM Fallback**: Optional bring-your-own-key cloud model providers alongside Ollama.
+- **Additional LLM Providers**: Optional multi-provider support (e.g. local Ollama or OpenAI-compatible endpoints behind `LLMClientProtocol`) if needed in a later phase.

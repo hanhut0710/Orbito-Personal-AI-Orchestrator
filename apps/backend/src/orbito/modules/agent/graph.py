@@ -1,8 +1,11 @@
-"""LangGraph AI Agent workflow backed by agent_checkpoints.db (ADR-0001 & ADR-0004).
+"""LangGraph AI Agent workflow backed by agent_checkpoints.db (ADR-0001, ADR-0004 & ADR-0005).
 
 Workflow stages:
-1. `retrieve_context`: Tier 0 read-only retrieval via Application Services only.
-2. `plan_and_propose`: Calls Ollama for structured JSON (`AgentPlanOutput`).
+1. `retrieve_context`: Tier 0 read-only retrieval via Application Services only, injecting
+   `current_date` (`YYYY-MM-DD` per `user_preferences.timezone`).
+2. `plan_and_propose`: Calls Google Gemini API via `LLMClientProtocol` for structured JSON
+   (`AgentPlanOutput`), reading the BYOK API key directly from `SecretStoreProtocol` so raw
+   credentials are never stored in `AgentGraphState` or `agent_checkpoints.db`.
 3. `risk_and_approval_gate`: Validates tools, blocks Hard Delete (D-Block), records
    `agent_action_logs`, and pauses via `interrupt(...)` when approval is required.
 4. `execute_approved`: Executes approved proposals (all or user-toggled subset) via
@@ -21,7 +24,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 from sqlalchemy.orm import Session, sessionmaker
 
-from orbito.modules.agent.ollama_client import OllamaClientProtocol, OllamaUnavailableError
+from orbito.modules.agent.llm_client import LLMClientProtocol, LLMUnavailableError
 from orbito.modules.agent.schemas import AgentPlanOutput, ProposedActionSpec
 from orbito.modules.agent.tools import (
     WRITE_TOOL_REGISTRY,
@@ -38,13 +41,15 @@ from orbito.modules.conversations.service import ConversationsService
 from orbito.modules.memories.service import MemoriesService
 from orbito.modules.planning.service import PlanningService
 from orbito.modules.preferences.service import PreferencesService
-from orbito.shared.clock import utc_now_iso
+from orbito.shared.clock import local_today_iso, utc_now_iso
 from orbito.shared.errors import OrbitoError
 from orbito.shared.ids import generate_uuid7
+from orbito.shared.secrets import SecretStoreProtocol
 
 EventEmitter = Callable[[str, dict[str, Any]], None]
 
 SYSTEM_PROMPT = """You are Orbito, a local-first Personal Project Execution Agent.
+Respond in the same language as the user (e.g., Vietnamese or English).
 Respond ONLY with a valid JSON object matching this exact schema:
 {
   "assistant_message": "Concise helpful explanation for the user.",
@@ -57,20 +62,46 @@ Respond ONLY with a valid JSON object matching this exact schema:
   ],
   "summary_update": "Optional 1-2 sentence updated summary of this conversation."
 }
+
 Allowed write/proposal tools (NEVER propose delete_* or hard_delete; use archive_task instead):
 - create_goal: { "title", "description?", "status?", "target_date?" }
 - create_project: { "title", "goal_id?", "description?", "status?", "priority?" }
 - create_milestone: { "project_id", "title", "description?", "status?", "target_date?" }
 - create_task: { "title", "project_id?", "milestone_id?", "description?",
   "status?", "priority?", "scheduled_date?", "due_date?" }
-- update_task: { "task_id", "update": { "title?", "status?", "priority?",
+- update_task: { "task_id", "update": { "title?", "description?", "status?", "priority?",
   "scheduled_date?", "due_date?", "project_id?", "milestone_id?" } }
 - archive_task: { "task_id", "force_unlink_dependencies?" }
 - add_task_dependency: { "task_id", "depends_on_task_id" }
 - remove_task_dependency: { "task_id", "depends_on_task_id" }
 - propose_memory: { "content", "memory_type?", "project_id?" }
-If no state changes are needed, return "proposals": [].
-Use actual task schedules as primary truth and cross-conversation summaries as extra context."""
+
+Exact valid enum values (NEVER invent other enum values):
+- HierarchyStatus (goals, projects, milestones `status`):
+  "planned" | "active" | "paused" | "completed" | "cancelled"
+- TaskStatus (tasks `status`):
+  "todo" | "in_progress" | "blocked" | "done" | "cancelled"
+- Priority (projects, tasks `priority`):
+  "low" | "medium" | "high" | "urgent"
+- MemoryType (propose_memory `memory_type`):
+  "preference" | "constraint" | "fact" | "project_note"
+
+Date and grounding rules:
+- Use `current_date` (YYYY-MM-DD, in the user's configured `timezone`) from Workspace Context JSON
+  to resolve relative dates such as "today" / "hôm nay", "tomorrow" / "ngày mai", or "next week".
+- Every calendar date (`scheduled_date`, `due_date`, `target_date`) MUST use strict `YYYY-MM-DD`.
+- NEVER fabricate or guess UUIDs (`goal_id`, `project_id`, `milestone_id`, `task_id`). Only use
+  exact IDs present in Workspace Context JSON.
+- If the user asks to create a new project AND tasks inside it in one turn, do NOT invent a fake
+  `project_id`; propose `create_project` first and explain that tasks can be attached once the
+  project is created (or propose standalone tasks with `project_id: null` and explain clearly).
+- If the user's request is ambiguous (for example, multiple existing tasks match a keyword),
+  return `"proposals": []` and ask the user to clarify which exact item they mean.
+- If the user asks to permanently delete an entity, refuse permanent deletion politely (explain
+  that permanent delete is blocked for the AI agent) and suggest `archive_task` if appropriate.
+- If no state changes are needed, return `"proposals": []`.
+- Treat actual tasks/schedules as primary truth, active memories as curated user preferences,
+  and other conversation summaries as supplementary context."""
 
 
 class AgentGraphState(TypedDict, total=False):
@@ -80,8 +111,8 @@ class AgentGraphState(TypedDict, total=False):
     project_id: str | None
     goal_id: str | None
     default_approval_mode: str
-    ollama_base_url: str
-    ollama_model: str
+    llm_base_url: str
+    llm_model: str
     context_json: str
     assistant_message: str
     summary_update: str | None
@@ -95,7 +126,7 @@ class AgentGraphState(TypedDict, total=False):
 
 
 def _parse_plan_output(raw_text: str) -> AgentPlanOutput:
-    """Parse local LLM JSON output defensively, tolerating markdown code fences."""
+    """Parse LLM JSON output defensively, tolerating markdown code fences."""
     cleaned = raw_text.strip()
     if cleaned.startswith("```"):
         lines = cleaned.splitlines()
@@ -108,7 +139,8 @@ def _parse_plan_output(raw_text: str) -> AgentPlanOutput:
 def build_agent_graph(
     *,
     session_factory: sessionmaker[Session],
-    ollama_client: OllamaClientProtocol,
+    llm_client: LLMClientProtocol,
+    secret_store: SecretStoreProtocol,
     checkpointer: Any,
     emit_event: EventEmitter,
 ) -> Any:
@@ -121,11 +153,17 @@ def build_agent_graph(
             conv_svc = ConversationsService(session)
             plan_svc = PlanningService(session)
             mem_svc = MemoriesService(session)
-            pref_svc = PreferencesService(session)
+            pref_svc = PreferencesService(session, secret_store)
 
             conv = conv_svc.get_conversation(state["conversation_id"])
             prefs = pref_svc.get_preferences()
+            current_date = local_today_iso(prefs.timezone)
+            goals = plan_svc.list_goals(include_archived=False)
             projects = plan_svc.list_projects(include_archived=False)
+            milestones = plan_svc.list_milestones(
+                project_id=conv.project_id,
+                include_archived=False,
+            )
             tasks = plan_svc.list_tasks(
                 project_id=conv.project_id,
                 include_archived=False,
@@ -143,6 +181,8 @@ def build_agent_graph(
             recent_messages = conv_svc.list_messages(conv.id, limit=12)
 
             context_payload = {
+                "current_date": current_date,
+                "timezone": prefs.timezone,
                 "conversation": {
                     "id": conv.id,
                     "title": conv.title,
@@ -150,9 +190,34 @@ def build_agent_graph(
                     "project_id": conv.project_id,
                     "summary": conv.summary,
                 },
+                "goals": [
+                    {
+                        "id": g.id,
+                        "title": g.title,
+                        "status": g.status,
+                        "target_date": g.target_date,
+                    }
+                    for g in goals[:20]
+                ],
                 "projects": [
-                    {"id": p.id, "title": p.title, "status": p.status, "priority": p.priority}
+                    {
+                        "id": p.id,
+                        "goal_id": p.goal_id,
+                        "title": p.title,
+                        "status": p.status,
+                        "priority": p.priority,
+                    }
                     for p in projects[:20]
+                ],
+                "milestones": [
+                    {
+                        "id": m.id,
+                        "project_id": m.project_id,
+                        "title": m.title,
+                        "status": m.status,
+                        "target_date": m.target_date,
+                    }
+                    for m in milestones[:30]
                 ],
                 "tasks": [
                     {
@@ -165,6 +230,7 @@ def build_agent_graph(
                         "scheduled_date": t.scheduled_date,
                         "due_date": t.due_date,
                         "is_blocked": t.is_blocked_by_dependencies,
+                        "blocking_task_ids": t.blocking_task_ids,
                     }
                     for t in tasks[:40]
                 ],
@@ -190,34 +256,43 @@ def build_agent_graph(
             "project_id": conv.project_id,
             "goal_id": conv.goal_id,
             "default_approval_mode": prefs.default_approval_mode,
-            "ollama_base_url": prefs.ollama_base_url,
-            "ollama_model": prefs.ollama_model,
+            "llm_base_url": prefs.llm_base_url,
+            "llm_model": prefs.llm_model,
             "context_json": json.dumps(context_payload, ensure_ascii=False),
         }
 
     async def plan_and_propose(state: AgentGraphState) -> AgentGraphState:
         emit_event("status_changed", {"status": "running", "stage": "plan_and_propose"})
-        messages = [
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {
-                "role": "user",
-                "content": (
-                    f"Workspace Context (JSON):\n{state['context_json']}\n\n"
-                    f"User Request:\n{state['prompt']}"
-                ),
-            },
-        ]
+        user_prompt = (
+            f"Workspace Context (JSON):\n{state['context_json']}\n\n"
+            f"User Request:\n{state['prompt']}"
+        )
         try:
-            raw = await ollama_client.chat_json(
-                base_url=state["ollama_base_url"],
-                model=state["ollama_model"],
-                messages=messages,
+            # Read API key directly from SecretStoreProtocol at call time so it is never
+            # serialized into LangGraph state or persisted in `agent_checkpoints.db`.
+            api_key = secret_store.get_gemini_api_key()
+            raw = await llm_client.chat_json(
+                base_url=state["llm_base_url"],
+                model=state["llm_model"],
+                api_key=api_key,
+                system_prompt=SYSTEM_PROMPT,
+                user_prompt=user_prompt,
             )
             plan = _parse_plan_output(raw)
-        except OllamaUnavailableError as exc:
+        except LLMUnavailableError as exc:
             return {
                 "assistant_message": (
-                    f"Local LLM (Ollama) is currently unavailable: {exc.message}. "
+                    f"AI Engine (Google Gemini API) is currently unavailable: {exc.message} "
+                    "You can continue managing goals, projects, and tasks offline."
+                ),
+                "staged_proposals": [],
+                "requires_approval": False,
+                "error": exc.message,
+            }
+        except OrbitoError as exc:
+            return {
+                "assistant_message": (
+                    f"AI Engine error: {exc.message} "
                     "You can continue managing goals, projects, and tasks manually."
                 ),
                 "staged_proposals": [],
@@ -227,7 +302,7 @@ def build_agent_graph(
         except Exception as exc:
             return {
                 "assistant_message": (
-                    "The local model returned an invalid structured response. "
+                    "The AI model returned an invalid structured response. "
                     "No workspace changes were made."
                 ),
                 "staged_proposals": [],

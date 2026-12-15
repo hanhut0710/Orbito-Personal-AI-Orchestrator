@@ -1,6 +1,6 @@
 ---
 trigger: model_decision
-description: "Apply when designing or implementing LangGraph workflows, Ollama LLM integrations, agent tools, prompts, memory retrieval, risk assessment, approval flows, or action audit logging in Orbito."
+description: "Apply when designing or implementing LangGraph workflows, Google Gemini API integrations, agent tools, prompts, memory retrieval, risk assessment, approval flows, or action audit logging in Orbito."
 ---
 
 # Orbito AI Agent Engineering Rules
@@ -33,11 +33,12 @@ Treat LLM outputs as untrusted structured proposals until validated:
 - Keep graph state minimal, strongly typed, and serializable so paused/interrupted approval workflows can resume deterministically.
 - Bound loops, retries, and tool-call iterations to prevent infinite agent execution or local resource exhaustion.
 
-## 4. Local LLM Runtime (Ollama) Constraints
+## 4. Cloud LLM Runtime (Google Gemini API BYOK) Constraints (ADR-0005)
 
-- Design prompts, tool schemas, and structured outputs to work reliably with local models served by Ollama (smaller context windows, variable tool-calling reliability, higher local latency).
-- Prefer narrow, unambiguous tool schemas with clear parameter descriptions over monolithic multi-purpose tools.
-- Handle Ollama unavailability, timeouts, or malformed model output gracefully so the rest of Orbito remains usable as a deterministic project management app.
+- Call the Google Gemini REST API directly via `httpx` (`LLMClientProtocol` / `GeminiHttpClient`) using native JSON mode (`responseMimeType: "application/json"`), passing the API key strictly via the `x-goog-api-key` HTTP header (never in URL query parameters, logs, or SQLite).
+- Prefer narrow, unambiguous tool schemas with explicit enum values (`HierarchyStatus`, `TaskStatus`, `Priority`, `MemoryType`), `YYYY-MM-DD` date formats, and `current_date` injected into retrieved context so relative date requests resolve deterministically.
+- Handle missing/invalid API keys (`401`/`403`), rate limits/quota exhaustion (`429`), network offline errors, timeouts, and malformed model output gracefully so the rest of Orbito remains 100% usable offline as a deterministic project management app.
+- Disclose clearly in the UI that running the AI Agent transmits relevant conversation, task, and active memory context to Google's Gemini API.
 
 ## 5. Context, Memory & Auditability
 

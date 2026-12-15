@@ -29,9 +29,10 @@ Rules:
 - **React + TypeScript** communicates with **FastAPI** via versioned, well-typed REST APIs (Pydantic schemas as the backend contract source of truth).
 - Do not bypass FastAPI by letting the frontend or Tauri Rust layer mutate the SQLite database directly.
 
-## 4. Local-First & Identity Separation (Option A)
+## 4. Local-First Storage, Credential Hygiene & Identity Separation (Option A)
 
-- **Local-First Invariant**: Core domain workflows (goals, projects, milestones, tasks, local AI execution) must function completely offline once local models are available in Ollama.
+- **Local-First Storage Invariant**: All user domain data lives locally in SQLite (`orbito.db` + `agent_checkpoints.db`). All manual workspace workflows (goals, projects, milestones, tasks, dependencies, memories, audit, undo) must function **100% offline** even when internet connectivity or a Gemini API key is unavailable.
+- **External LLM Boundary & Secret Storage (ADR-0005)**: Outbound HTTPS calls are strictly scoped to the configured Google Gemini API endpoint (`x-goog-api-key` header only, never query string). API keys are stored exclusively in Windows Credential Manager via `keyring` (`SecretStoreProtocol`)—never persisted in SQLite, logged, or returned unmasked over REST.
 - **Option A — Local-First + Cloud Identity**:
   - Treat any future cloud identity (user account/auth tokens) as strictly decoupled from local SQLite application data.
   - Never create foreign keys across separate databases.

@@ -15,13 +15,13 @@ from langgraph.types import Command
 from sqlalchemy.orm import Session, sessionmaker
 
 from orbito.modules.agent.graph import build_agent_graph
-from orbito.modules.agent.ollama_client import OllamaClientProtocol, OllamaHttpClient
+from orbito.modules.agent.llm_client import GeminiHttpClient, LLMClientProtocol
 from orbito.modules.agent.schemas import (
     AgentDecisionRequest,
     AgentRunStartResponse,
     AgentRunStateResponse,
     AgentRunStatus,
-    OllamaHealthResponse,
+    LLMHealthResponse,
 )
 from orbito.modules.audit.service import AuditService
 from orbito.modules.conversations.schemas import ConversationMessageCreate
@@ -29,6 +29,7 @@ from orbito.modules.conversations.service import ConversationsService
 from orbito.modules.preferences.service import PreferencesService
 from orbito.shared.errors import ConflictError, NotFoundError
 from orbito.shared.ids import generate_uuid7
+from orbito.shared.secrets import KeyringSecretStore, SecretStoreProtocol
 
 
 @dataclass
@@ -52,11 +53,13 @@ class AgentRunManager:
         *,
         session_factory: sessionmaker[Session],
         checkpoints_db_path: Path,
-        ollama_client: OllamaClientProtocol | None = None,
+        llm_client: LLMClientProtocol | None = None,
+        secret_store: SecretStoreProtocol | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._checkpoints_db_path = checkpoints_db_path
-        self._ollama_client: OllamaClientProtocol = ollama_client or OllamaHttpClient()
+        self._llm_client: LLMClientProtocol = llm_client or GeminiHttpClient()
+        self._secret_store: SecretStoreProtocol = secret_store or KeyringSecretStore()
         self._runs: dict[str, _RunRecord] = {}
         self._conn: aiosqlite.Connection | None = None
         self._checkpointer: AsyncSqliteSaver | None = None
@@ -80,15 +83,17 @@ class AgentRunManager:
             self._conn = None
             self._checkpointer = None
 
-    async def check_ollama_health(self) -> OllamaHealthResponse:
+    async def check_llm_health(self) -> LLMHealthResponse:
         session = self._session_factory()
         try:
-            prefs = PreferencesService(session).get_preferences()
+            prefs = PreferencesService(session, self._secret_store).get_preferences()
         finally:
             session.close()
-        return await self._ollama_client.check_health(
-            base_url=prefs.ollama_base_url,
-            configured_model=prefs.ollama_model,
+        api_key = self._secret_store.get_gemini_api_key()
+        return await self._llm_client.check_health(
+            base_url=prefs.llm_base_url,
+            configured_model=prefs.llm_model,
+            api_key=api_key,
         )
 
     async def start_run(self, conversation_id: str, prompt: str) -> AgentRunStartResponse:
@@ -234,7 +239,8 @@ class AgentRunManager:
             checkpointer = await self._ensure_checkpointer()
             graph = build_agent_graph(
                 session_factory=self._session_factory,
-                ollama_client=self._ollama_client,
+                llm_client=self._llm_client,
+                secret_store=self._secret_store,
                 checkpointer=checkpointer,
                 emit_event=emit,
             )
@@ -301,7 +307,8 @@ class AgentRunManager:
             checkpointer = await self._ensure_checkpointer()
             graph = build_agent_graph(
                 session_factory=self._session_factory,
-                ollama_client=self._ollama_client,
+                llm_client=self._llm_client,
+                secret_store=self._secret_store,
                 checkpointer=checkpointer,
                 emit_event=emit,
             )

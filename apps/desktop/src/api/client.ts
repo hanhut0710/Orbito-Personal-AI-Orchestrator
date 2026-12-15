@@ -16,12 +16,12 @@ import type {
   GoalCreate,
   GoalUpdate,
   HealthResponse,
+  LlmHealth,
   Memory,
   MemoryCreate,
   Milestone,
   MilestoneCreate,
   MilestoneUpdate,
-  OllamaHealth,
   ProgressSummary,
   Project,
   ProjectCreate,
@@ -109,7 +109,7 @@ export class OrbitoApiClient {
     return this.request<HealthResponse>("/api/v1/health");
   }
 
-  // --- Preferences ---
+  // --- Preferences & OS Secret Store (ADR-0005) ---
   getPreferences(): Promise<UserPreferences> {
     return this.request<UserPreferences>("/api/v1/preferences");
   }
@@ -118,6 +118,19 @@ export class OrbitoApiClient {
     return this.request<UserPreferences>("/api/v1/preferences", {
       method: "PATCH",
       body: JSON.stringify(payload),
+    });
+  }
+
+  setLlmApiKey(apiKey: string): Promise<UserPreferences> {
+    return this.request<UserPreferences>("/api/v1/preferences/llm-api-key", {
+      method: "PUT",
+      body: JSON.stringify({ api_key: apiKey }),
+    });
+  }
+
+  deleteLlmApiKey(): Promise<UserPreferences> {
+    return this.request<UserPreferences>("/api/v1/preferences/llm-api-key", {
+      method: "DELETE",
     });
   }
 
@@ -373,9 +386,9 @@ export class OrbitoApiClient {
     );
   }
 
-  // --- AI Agent (REST + fetch() SSE per ADR-0004) ---
-  getOllamaHealth(): Promise<OllamaHealth> {
-    return this.request<OllamaHealth>("/api/v1/agent/ollama/health");
+  // --- AI Agent (REST + fetch() SSE per ADR-0004 & Gemini API per ADR-0005) ---
+  getLlmHealth(): Promise<LlmHealth> {
+    return this.request<LlmHealth>("/api/v1/agent/llm/health");
   }
 
   startAgentRun(conversationId: string, prompt: string): Promise<AgentRunStart> {

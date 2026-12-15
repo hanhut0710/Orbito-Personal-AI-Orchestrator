@@ -80,4 +80,56 @@ describe("OrbitoApiClient", () => {
     const [, init] = fetchMock.mock.calls[0]!;
     expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer sse-token-999");
   });
+
+  it("calls Gemini API key endpoints and /api/v1/agent/llm/health", async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            id: 1,
+            llm_base_url: "https://generativelanguage.googleapis.com/v1beta",
+            llm_model: "gemini-3.5-flash-lite",
+            llm_api_key_configured: true,
+            llm_api_key_masked: "AIza...7x9Q",
+            timezone: "UTC",
+            work_day_start: "09:00",
+            work_day_end: "18:00",
+            default_approval_mode: "always_ask",
+            updated_at: "2026-12-14T01:00:00Z",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            online: true,
+            provider: "gemini",
+            base_url: "https://generativelanguage.googleapis.com/v1beta",
+            configured_model: "gemini-3.5-flash-lite",
+            api_key_configured: true,
+            model_available: true,
+            available_models: ["gemini-3.5-flash-lite"],
+            error: null,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+
+    const client = new OrbitoApiClient("http://127.0.0.1:8765", "tok-1");
+    const prefs = await client.setLlmApiKey("AIzaSySample7x9Q");
+    expect(prefs.llm_api_key_configured).toBe(true);
+    expect(prefs.llm_api_key_masked).toBe("AIza...7x9Q");
+
+    const health = await client.getLlmHealth();
+    expect(health.online).toBe(true);
+    expect(health.provider).toBe("gemini");
+
+    expect(fetchMock.mock.calls[0]![0]).toBe(
+      "http://127.0.0.1:8765/api/v1/preferences/llm-api-key",
+    );
+    expect(fetchMock.mock.calls[0]![1]?.method).toBe("PUT");
+    expect(fetchMock.mock.calls[1]![0]).toBe("http://127.0.0.1:8765/api/v1/agent/llm/health");
+  });
 });

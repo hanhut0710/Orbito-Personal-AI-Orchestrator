@@ -1,6 +1,6 @@
 # Orbito — System Architecture
 
-> **Document Status**: **Phase 1 Signed-Off Baseline** (backed by [ADR-0001](./decisions/0001-database-domain-schema-and-undo.md) through [ADR-0004](./decisions/0004-agent-runtime-protocol-risk-and-memory-retrieval.md))  
+> **Document Status**: **Confirmed Architecture Baseline** (backed by [ADR-0001](./decisions/0001-database-domain-schema-and-undo.md) through [ADR-0005](./decisions/0005-gemini-api-llm-runtime-and-credential-storage.md); Phase 4.5 ADR-0005 migration complete)  
 > Confirmed architectural decisions are explicitly marked as **Confirmed**. Remaining details are separated into **Proposed**, **Unresolved**, and **Future**.
 
 ---
@@ -13,7 +13,7 @@ These decisions are locked unless superseded via a new approved ADR in [`docs/ar
 2. **Local-First Dual-SQLite Storage ([ADR-0001](./decisions/0001-database-domain-schema-and-undo.md))**:
    - `orbito.db` stores all 11 domain tables managed exclusively via SQLAlchemy 2 + Alembic (`PRAGMA foreign_keys = ON`).
    - `agent_checkpoints.db` isolates LangGraph checkpointer runtime state (linked loosely via `thread_id = conversation_id`).
-   - Both live under `ORBITO_DATA_DIR`. Core capabilities operate fully offline; no cross-device sync or backup infrastructure in initial scope.
+   - Both live under `ORBITO_DATA_DIR`. All manual workspace capabilities operate **100% offline**; no cross-device sync or cloud backup infrastructure in initial scope.
 3. **Confirmed Technology Stack**:
    - **Desktop Runtime**: Tauri 2 (Windows prioritized as primary initial target OS)
    - **Frontend**: React + TypeScript
@@ -22,7 +22,8 @@ These decisions are locked unless superseded via a new approved ADR in [`docs/ar
    - **Local Database**: SQLite (+ FTS5 for MVP memory/context retrieval)
    - **Validation & Contracts**: Pydantic (OpenAPI as single source of truth for frontend types)
    - **Agent Orchestration**: LangGraph
-   - **Local LLM Runtime**: Ollama
+   - **LLM Runtime (BYOK — [ADR-0005](./decisions/0005-gemini-api-llm-runtime-and-credential-storage.md))**: Google Gemini API over HTTPS via `httpx` (default `gemini-3.5-flash-lite`, native JSON mode)
+   - **OS Secret Storage ([ADR-0005](./decisions/0005-gemini-api-llm-runtime-and-credential-storage.md))**: Windows Credential Manager via `keyring` (`SecretStoreProtocol`; API key never stored in SQLite)
 4. **Identity Strategy — Option A (Local-First + Cloud Identity)**:
    - Cloud identity stays strictly decoupled from local application data; no cloud auth/DB dependencies in initial scope; no cross-database foreign keys.
 5. **Strict Agent Data Access Boundary & Risk Policy ([ADR-0004](./decisions/0004-agent-runtime-protocol-risk-and-memory-retrieval.md))**:
@@ -60,15 +61,17 @@ flowchart TB
 
     OrbitoDB[("orbito.db (11 Domain Tables + FTS5)")]
     CheckpointDB[("agent_checkpoints.db (LangGraph State)")]
-    Ollama["Local LLM Runtime (Ollama)"]
+    CredMgr[("Windows Credential Manager (Gemini API Key)")]
+    Gemini["Google Gemini API (BYOK HTTPS / JSON Mode)"]
 
     TauriHost -. "env: PORT, TOKEN, DATA_DIR / shutdown" .-> Backend
     TauriHost -- "IPC: get_backend_config()" --> UI
     UI -- "REST + fetch() SSE (Bearer Token)" --> Auth
     Auth --> API
     API --> Services
+    Services -- "keyring (SecretStore)" --> CredMgr
     API -- "runs / events / decision / cancel" --> LG
-    LG -- "LLM inference" --> Ollama
+    LG -- "HTTPS + x-goog-api-key" --> Gemini
     LG -. "thread_id = conversation_id" .-> CheckpointDB
     LG --> Tools
     Tools -- "validated calls only" --> Services
@@ -81,13 +84,13 @@ flowchart TB
 | Component | Status | Primary Responsibility | Explicit Non-Responsibilities |
 |---|---|---|---|
 | **Tauri 2 Shell** | Confirmed | Windowing, OS AppData path (`ORBITO_DATA_DIR`), spawning/shutting down FastAPI on Windows, ephemeral port & 256-bit token generation, IPC bootstrap. | Business logic, direct SQLite writes, LLM orchestration. |
-| **React + TypeScript Frontend** | Confirmed | Structured project execution workspace, Proposal Review Cards (Toggle Checklist), Undo triggers, REST + `fetch()` SSE client. | Direct DB access, business rule enforcement, direct Ollama calls. |
+| **React + TypeScript Frontend** | Confirmed | Structured project execution workspace, Proposal Review Cards (Toggle Checklist), Undo triggers, Gemini API key setup UI (write/delete only, masked display), REST + `fetch()` SSE client. | Direct DB access, business rule enforcement, direct Gemini API calls, persisting raw API keys in browser storage. |
 | **FastAPI API Layer** | Confirmed | Token auth middleware, Pydantic validation, REST CRUD + SSE streaming endpoints, OpenAPI schema generation. | Raw SQL, domain rule duplication, direct ORM mutation outside services. |
-| **Application Services** | Confirmed | Domain use cases, DAG cycle detection, archive-dependency warnings, transactional `version` increment + `user_action_logs`/`agent_action_logs` writes, Scoped Reversible Undo, risk checks. | HTTP transport concerns, LLM prompt formatting. |
+| **Application Services** | Confirmed | Domain use cases, DAG cycle detection, archive-dependency warnings, transactional `version` increment + `user_action_logs`/`agent_action_logs` writes, Scoped Reversible Undo, risk checks, credential store mediation (`SecretStoreProtocol`). | HTTP transport concerns, LLM prompt formatting. |
 | **LangGraph Orchestrator** | Confirmed | Stateful multi-step workflows (intent → retrieval → proposal → interrupt/approval → resume/execute → summary), persisted in `agent_checkpoints.db`. | Direct access to `orbito.db`, bypassing Application Services. |
 | **Agent Tools** | Confirmed | Narrow, typed Pydantic wrappers calling Application Services only; no `Hard Delete` tool in MVP. | Business logic, direct SQLAlchemy/SQLite usage. |
-| **Persistence Layer** | Confirmed | Module repositories using SQLAlchemy 2 + Alembic migrations over `orbito.db` (+ FTS5). | User-facing validation rules, LLM logic, HTTP status codes. |
-| **Ollama** | Confirmed | Local LLM hosting and inference over local HTTP API. | State persistence, business authority. |
+| **Persistence Layer** | Confirmed | Module repositories using SQLAlchemy 2 + Alembic migrations over `orbito.db` (+ FTS5). | User-facing validation rules, LLM logic, storing API keys, HTTP status codes. |
+| **Google Gemini API (BYOK)** | Confirmed *(ADR-0005)* | Cloud LLM inference over HTTPS (`responseMimeType: "application/json"`) using user's API key stored in Windows Credential Manager. | State persistence, business authority, credential storage. |
 
 ---
 
@@ -154,8 +157,8 @@ apps/
         │   ├── conversations/   # conversations, conversation_messages, summaries
         │   ├── memories/        # human-in-the-loop memories + SQLite FTS5 retrieval
         │   ├── audit/           # user_action_logs, agent_action_logs, Scoped Undo engine
-        │   └── agent/           # LangGraph graphs, nodes, tools, Ollama adapter, SSE runner
-        └── shared/              # DB engine/session, Base ORM, UUIDv7, UTC clock, errors, auth
+        │   └── agent/           # LangGraph graphs, nodes, tools, Gemini LLM adapter, SSE runner
+        └── shared/              # DB engine/session, Base ORM, UUIDv7, UTC clock, errors, auth, secrets (keyring)
 ```
 
 Cross-module rule (**Confirmed**): Modules interact strictly via public Application Services (`service.py`), never by importing another module's `repository.py` directly.
@@ -179,25 +182,26 @@ Cross-module rule (**Confirmed**): Modules interact strictly via public Applicat
 
 - **Loopback + Ephemeral Token (Confirmed)**: Bind strictly to `127.0.0.1`, enforce 256-bit `ORBITO_AUTH_TOKEN` on all REST/SSE/shutdown routes in Managed Mode, and restrict CORS to Tauri WebView origins.
 - **SQLite Integrity (Confirmed / Proposed)**: `PRAGMA foreign_keys = ON` is mandatory; evaluate `PRAGMA journal_mode = WAL` + `busy_timeout` during Phase 2.
-- **LLM Untrusted Output Posture (Confirmed)**: Validate every Ollama tool call and structured payload with Pydantic and Application Service invariants; enforce bounded LangGraph step limits and Ollama request timeouts.
-- **Graceful Cancellation (Confirmed)**: Support `POST /api/v1/agent/runs/{run_id}/cancel` to abort in-flight Ollama/LangGraph runs cleanly.
+- **LLM Untrusted Output Posture (Confirmed)**: Validate every Gemini API tool call and structured payload with Pydantic and Application Service invariants; enforce bounded LangGraph step limits and HTTP request timeouts; handle `401/403`, `429` rate limits, and network offline failures cleanly without impacting manual workspace usage.
+- **Credential Hygiene & Privacy Disclosure (Confirmed — ADR-0005)**: Store the Gemini API key exclusively in Windows Credential Manager (`keyring`); transmit it only via the `x-goog-api-key` header; never persist it in `orbito.db`, logs, or raw REST responses; disclose clearly in UI that running the Agent sends relevant context to Google Gemini API.
+- **Graceful Cancellation (Confirmed)**: Support `POST /api/v1/agent/runs/{run_id}/cancel` to abort in-flight Gemini/LangGraph runs cleanly.
 
 ---
 
-## 7. Remaining Minor Unresolved Details (Non-Blocking for Phase 2)
+## 7. Remaining Minor Unresolved Details (Non-Blocking)
 
-All major Phase 1 architectural blockers are now confirmed in ADR-0001 through ADR-0004. Minor implementation-level details to settle when entering Phase 2–5:
+All major architectural decisions are confirmed in ADR-0001 through ADR-0005. Remaining Phase 5 operational item:
 
-1. **Exact Test/Lint Tooling**: Confirm Python (`pytest`, `ruff`, `mypy`/`pyright`) and TypeScript (`vitest`, `eslint`) tooling when scaffolding Phase 2 and Phase 3.
-2. **Phase 5 Distribution Packaging Tool**: Choose between bundled standalone Python runtime (`python-build-standalone`) vs. PyInstaller `onedir` sidecar when entering Phase 5 Windows packaging.
+1. **Phase 5 Distribution Packaging Tool**: Choose between bundled standalone Python runtime (`python-build-standalone`) vs. PyInstaller `onedir` sidecar when entering Phase 5 Windows packaging.
 
 ---
 
 ## 8. Future Considerations
 
-- Local embedding models via Ollama + vector search behind the `memories` service interface (post-MVP upgrade from SQLite FTS5).
+- Semantic memory retrieval (embedding models + vector search behind the `memories` service interface, upgrading from MVP SQLite FTS5).
+- Optional multi-provider LLM support (e.g. re-introducing local Ollama or other OpenAI-compatible providers behind `LLMClientProtocol` if needed later).
 - Cloud Identity integration (Option A) with optional account sign-in.
-- Encrypted local database or OS keychain integration for sensitive tokens.
+- Encrypted local database for sensitive workspace data at rest.
 - Export/import pipelines and optional user-configured backup targets.
 - Cross-device synchronization architecture (requires dedicated conflict-resolution ADR).
 - Pluggable external tools governed by the same risk and approval framework.

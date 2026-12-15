@@ -1,1 +1,1 @@
-"""Agent module placeholder (LangGraph workflows, tools, and Ollama adapter in Phase 4)."""
+"""Agent module (LangGraph workflows, typed tools, and Google Gemini API adapter)."""

@@ -1,6 +1,6 @@
 # ADR-0001: MVP Database Domain Schema, Integrity Constraints, and Scoped Reversible Undo
 
-- **Status**: Confirmed
+- **Status**: Confirmed *(Partially amended by [ADR-0005](./0005-gemini-api-llm-runtime-and-credential-storage.md) for `user_preferences` LLM fields)*
 - **Date**: 2026-12-12
 - **Decision Makers**: Project Owner (User) & Architecture Review
 

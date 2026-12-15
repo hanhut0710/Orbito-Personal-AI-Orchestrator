@@ -1,0 +1,2 @@
+khi tạo project, ko có nút tùy chỉnh độ ưu tiên
+khi tạo 1 conversation mới, người dùng phải tự nghĩ tên cho cuộc hội thoại??? người dùng luôn muốn bắt đầu ngay nên phải dùng gemini hoặc bộ tự tạo tên cuộc hội thoại tự động dựa vào prompt đàu tiên của người dùng

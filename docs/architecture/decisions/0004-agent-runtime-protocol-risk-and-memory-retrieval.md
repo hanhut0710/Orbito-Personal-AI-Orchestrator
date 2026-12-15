@@ -1,6 +1,6 @@
 # ADR-0004: AI Agent Runtime Protocol, Risk Tiers, Batch Approval, and Memory Retrieval
 
-- **Status**: Confirmed
+- **Status**: Confirmed *(Partially amended by [ADR-0005](./0005-gemini-api-llm-runtime-and-credential-storage.md) replacing Ollama with Google Gemini API BYOK)*
 - **Date**: 2026-12-12
 - **Decision Makers**: Project Owner (User) & Architecture Review
 

@@ -95,6 +95,73 @@ def test_alembic_upgrade_downgrade_roundtrip(
         engine.dispose()
 
 
+def test_migration_0002_migrates_existing_ollama_preferences_and_roundtrips(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ORBITO_DATA_DIR", str(tmp_path))
+    db_path = tmp_path / "orbito.db"
+    cfg = _make_alembic_config(db_path)
+
+    # Start at revision 0001 with an existing Ollama row
+    command.upgrade(cfg, "0001_initial_schema")
+    engine = create_sqlite_engine(db_path)
+    try:
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    """
+                    INSERT INTO user_preferences (
+                        id, ollama_base_url, ollama_model, timezone,
+                        work_day_start, work_day_end, default_approval_mode, updated_at
+                    ) VALUES (
+                        1, 'http://127.0.0.1:11434', 'qwen3:4b', 'Asia/Ho_Chi_Minh',
+                        '09:00', '18:00', 'always_ask', '2026-12-14T00:00:00Z'
+                    )
+                    """
+                )
+            )
+    finally:
+        engine.dispose()
+
+    # Upgrade to head (0002) and verify column rename + Gemini default migration
+    command.upgrade(cfg, "head")
+    engine = create_sqlite_engine(db_path)
+    try:
+        cols = {c["name"] for c in inspect(engine).get_columns("user_preferences")}
+        assert {"llm_base_url", "llm_model"}.issubset(cols)
+        assert "ollama_base_url" not in cols
+        assert "ollama_model" not in cols
+        with engine.connect() as conn:
+            row = conn.execute(
+                text("SELECT llm_base_url, llm_model, timezone FROM user_preferences WHERE id = 1")
+            ).one()
+            assert row[0] == "https://generativelanguage.googleapis.com/v1beta"
+            assert row[1] == "gemini-3.5-flash-lite"
+            assert row[2] == "Asia/Ho_Chi_Minh"
+    finally:
+        engine.dispose()
+
+    # Downgrade -1 restores legacy columns cleanly
+    command.downgrade(cfg, "-1")
+    engine = create_sqlite_engine(db_path)
+    try:
+        cols = {c["name"] for c in inspect(engine).get_columns("user_preferences")}
+        assert {"ollama_base_url", "ollama_model"}.issubset(cols)
+        assert "llm_base_url" not in cols
+    finally:
+        engine.dispose()
+
+    # Re-upgrade to head succeeds cleanly
+    command.upgrade(cfg, "head")
+    engine = create_sqlite_engine(db_path)
+    try:
+        cols = {c["name"] for c in inspect(engine).get_columns("user_preferences")}
+        assert {"llm_base_url", "llm_model"}.issubset(cols)
+    finally:
+        engine.dispose()
+
+
 def test_composite_fk_prevents_milestone_project_mismatch(migrated_session: Session) -> None:
     project_a = Project(title="Project A")
     project_b = Project(title="Project B")

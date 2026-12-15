@@ -4,6 +4,7 @@ import {
   Check,
   CheckSquare,
   MessageSquarePlus,
+  RefreshCw,
   Send,
   ShieldAlert,
   Square,
@@ -20,7 +21,7 @@ import type {
   Conversation,
   ConversationMessage,
   Goal,
-  OllamaHealth,
+  LlmHealth,
   Project,
 } from "../api/types";
 
@@ -30,7 +31,10 @@ interface AgentViewProps {
   agentLogs: AgentActionLog[];
   goals: Goal[];
   projects: Project[];
-  ollamaHealth: OllamaHealth | null;
+  llmHealth: LlmHealth | null;
+  testingLlm: boolean;
+  onRefreshLlmHealth: () => Promise<void>;
+  onOpenPreferences: () => void;
   onWorkspaceMutated: () => Promise<void>;
 }
 
@@ -40,7 +44,10 @@ export function AgentView({
   agentLogs,
   goals,
   projects,
-  ollamaHealth,
+  llmHealth,
+  testingLlm,
+  onRefreshLlmHealth,
+  onOpenPreferences,
   onWorkspaceMutated,
 }: AgentViewProps) {
   const [selectedConvId, setSelectedConvId] = useState<string>(conversations[0]?.id ?? "");
@@ -386,26 +393,55 @@ export function AgentView({
 
       {/* Right: Chat & Proposal Review Card */}
       <div className="flex flex-col space-y-4 lg:col-span-8">
-        {/* Ollama Status Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs">
-          <div className="flex items-center gap-2">
-            <Bot className="h-4 w-4 text-indigo-600" />
-            <span className="font-semibold text-slate-800">Local LLM (Ollama):</span>
-            {ollamaHealth?.online ? (
-              <span className="rounded-full bg-emerald-100 px-2 py-0.5 font-medium text-emerald-800">
-                Online • {ollamaHealth.configured_model}
-              </span>
-            ) : (
-              <span className="rounded-full bg-amber-100 px-2 py-0.5 font-medium text-amber-800">
-                Offline (manual workspace still active)
-              </span>
-            )}
+        {/* Google Gemini API Status Bar (ADR-0005) */}
+        <div className="space-y-2 rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Bot className="h-4 w-4 text-indigo-600" />
+              <span className="font-semibold text-slate-800">AI Engine (Google Gemini API):</span>
+              {llmHealth?.online ? (
+                <span className="rounded-full bg-emerald-100 px-2 py-0.5 font-medium text-emerald-800">
+                  Online • {llmHealth.configured_model}
+                </span>
+              ) : llmHealth && !llmHealth.api_key_configured ? (
+                <span className="rounded-full bg-amber-100 px-2 py-0.5 font-medium text-amber-800">
+                  API Key Not Configured
+                </span>
+              ) : (
+                <span className="rounded-full bg-amber-100 px-2 py-0.5 font-medium text-amber-800">
+                  Offline / Unavailable (manual workspace still active)
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              {llmHealth && !llmHealth.api_key_configured && (
+                <button
+                  type="button"
+                  onClick={onOpenPreferences}
+                  className="rounded-md bg-indigo-50 px-2.5 py-1 font-medium text-indigo-700 hover:bg-indigo-100"
+                >
+                  Configure API Key
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={testingLlm}
+                onClick={() => void onRefreshLlmHealth()}
+                className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3 w-3 ${testingLlm ? "animate-spin" : ""}`} />
+                {testingLlm ? "Testing..." : "Test Connection"}
+              </button>
+            </div>
           </div>
-          {!ollamaHealth?.online && (
-            <span className="text-slate-500">
-              Install Ollama &amp; run <code className="font-mono">ollama pull qwen2.5:7b</code>
-            </span>
+          {llmHealth && !llmHealth.online && llmHealth.error && (
+            <p className="text-amber-800">{llmHealth.error}</p>
           )}
+          <p className="text-[11px] text-slate-500">
+            Privacy notice: Running the AI Agent sends relevant conversation, task context, and
+            active memories to Google Gemini API using your BYOK key. Local SQLite manual workspace
+            remains 100% offline.
+          </p>
         </div>
 
         {error && (

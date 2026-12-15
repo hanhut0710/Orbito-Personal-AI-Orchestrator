@@ -1,4 +1,4 @@
-"""Pydantic DTO schemas for AI Agent runs, Ollama health, proposals, and decisions (ADR-0004)."""
+"""Pydantic DTO schemas for AI Agent runs, LLM health, proposals, and decisions (ADR-0004/0005)."""
 
 from __future__ import annotations
 
@@ -20,12 +20,14 @@ AgentRunStatus = Literal[
 AgentDecisionKind = Literal["approve_all", "approve_selected", "reject_all"]
 
 
-class OllamaHealthResponse(BaseModel):
+class LLMHealthResponse(BaseModel):
     online: bool
+    provider: str = "gemini"
     base_url: str
     configured_model: str
-    available_models: list[str]
+    api_key_configured: bool
     model_available: bool
+    available_models: list[str] = Field(default_factory=list)
     error: str | None = None
 
 
@@ -61,7 +63,7 @@ class ProposedActionSpec(BaseModel):
 
 
 class AgentPlanOutput(BaseModel):
-    """Structured JSON output contract expected from the local Ollama model."""
+    """Structured JSON output contract expected from Google Gemini API JSON mode."""
 
     assistant_message: str = Field(min_length=1)
     proposals: list[ProposedActionSpec] = Field(default_factory=list)

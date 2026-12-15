@@ -1,9 +1,9 @@
 # Orbito — Personal Project Execution Agent
 
-**Orbito** is a local-first desktop application powered by local LLMs (Ollama) that helps individuals manage **goals, projects, milestones, and daily tasks**. Designed as a structured execution product rather than a standalone chatbot, Orbito combines a deterministic desktop workspace with a risk-aware AI agent that understands intent, retrieves relevant context, proposes actions, executes user-approved operations, and tracks progress.
+**Orbito** is a local-first desktop application powered by LangGraph and the Google Gemini API (BYOK, per [ADR-0005](docs/architecture/decisions/0005-gemini-api-llm-runtime-and-credential-storage.md)) that helps individuals manage **goals, projects, milestones, and daily tasks**. Designed as a structured execution product rather than a standalone chatbot, Orbito combines a 100% offline-capable deterministic desktop workspace with a risk-aware AI agent that understands intent, retrieves relevant context, proposes actions, executes user-approved operations, and tracks progress.
 
-> **Current Status**: **Phase 4 Complete — AI Agent Foundation (LangGraph + Ollama)**  
-> The FastAPI modular monolith (`apps/backend`), 11-table SQLite schema + Alembic migrations, SQLite FTS5 memory retrieval, DAG task dependencies, Scoped Reversible Undo engine, LangGraph + Ollama AI Agent runtime (`agent_checkpoints.db`, REST + SSE, `D-Block`, `G-A` Toggle Proposal Cards), React + TypeScript + Tailwind CSS Workspace UI, Tauri 2 Windows desktop shell (`apps/desktop/src-tauri`), and GitHub Actions CI are implemented and verified. Next up: **Phase 5 — Hardening, Evaluation & Windows Packaging**.
+> **Current Status**: **Phase 4.5 Complete — Google Gemini API (BYOK) & Windows Credential Manager Migration (ADR-0005)**  
+> The FastAPI modular monolith (`apps/backend`), 11-table SQLite schema + Alembic migrations (`0001`–`0002`), SQLite FTS5 memory retrieval, DAG task dependencies, Scoped Reversible Undo engine, LangGraph + Google Gemini API runtime (`agent_checkpoints.db`, REST + SSE, `D-Block`, `G-A` Toggle Proposal Cards, Windows Credential Manager via `keyring`), React + TypeScript + Tailwind CSS Workspace UI, Tauri 2 Windows desktop shell (`apps/desktop/src-tauri`), and GitHub Actions CI are implemented and verified. Next up: **Phase 5 — Hardening, Gemini Evaluation & Windows Packaging**.
 
 ---
 
@@ -19,7 +19,8 @@
 | Local database | SQLite (+ FTS5) |
 | Data validation | Pydantic |
 | Agent orchestration | LangGraph |
-| Local LLM runtime | Ollama |
+| LLM runtime (BYOK) | Google Gemini API (REST via `httpx`, default `gemini-3.5-flash-lite`) |
+| Secret storage | Windows Credential Manager (`keyring`) |
 
 ---
 
@@ -119,7 +120,7 @@ cd src-tauri; cargo test
 │   ├── product/                             # Vision & confirmed MVP requirements
 │   ├── architecture/
 │   │   ├── system-architecture.md           # Hybrid desktop architecture & data flows
-│   │   └── decisions/                       # Confirmed ADRs (ADR-0001 to ADR-0004)
+│   │   └── decisions/                       # Confirmed ADRs (ADR-0001 to ADR-0005)
 │   ├── database/
 │   │   └── erd.md                           # Confirmed 11-table MVP schema
 │   └── development/

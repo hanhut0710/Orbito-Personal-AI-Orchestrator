@@ -4,7 +4,7 @@
 
 ## 1. Project Identity
 
-**Orbito** is a local-first desktop **Personal Project Execution Agent** powered by local LLMs. It helps individuals manage goals, projects, milestones, and daily tasks through a structured software product—not a standalone chatbot wrapper.
+**Orbito** is a local-first desktop **Personal Project Execution Agent** powered by LangGraph and the Google Gemini API (BYOK, per `ADR-0005`). It helps individuals manage goals, projects, milestones, and daily tasks through a structured software product—not a standalone chatbot wrapper.
 
 Confirmed stack and scope details live in [`.agents/rules/project-context.md`](.agents/rules/project-context.md).
 
@@ -12,12 +12,12 @@ Confirmed stack and scope details live in [`.agents/rules/project-context.md`](.
 
 Never violate these confirmed decisions without explicit human approval:
 
-1. **Local-First Primary Storage**: SQLite is the primary database for all local application data. Core functionality must work without cloud services. No cross-device sync or backup infrastructure in the initial scope.
-2. **Modular Monolith & Hybrid Desktop**: Tauri 2 hosts the desktop runtime, React + TypeScript provides the UI over REST APIs, FastAPI owns business logic and application services, and LangGraph + Ollama power AI workflows.
+1. **Local-First Primary Storage**: SQLite is the primary database for all local application data. All non-AI workspace workflows must work completely offline without cloud storage, cross-device sync, or cloud backup infrastructure in the initial scope.
+2. **Modular Monolith & Hybrid Desktop**: Tauri 2 hosts the desktop runtime, React + TypeScript provides the UI over REST APIs, FastAPI owns business logic and application services, and LangGraph + Google Gemini API (BYOK, with API key stored in Windows Credential Manager via `keyring`) power AI workflows.
 3. **Identity Separation (Option A)**: Local-first data stays strictly separate from future Cloud Identity. Do not introduce cloud auth/database dependencies in the initial scope, and never create foreign keys across separate databases.
 4. **No Direct Agent DB Access**: The AI agent must **never** read or mutate SQLite tables directly. All agent operations must flow through:
    `Agent → Tools → Application Services → Persistence Layer → SQLite`.
-5. **Initial Domain Model Is Not Final**: Treat `Goals → Projects → Milestones → Tasks` (plus supporting entities) as an initial conceptual model. Document assumptions and unresolved relationships instead of silently inventing schema rules.
+5. **Credential Hygiene (ADR-0005)**: Never store user LLM API keys in SQLite (`orbito.db`), log files, or URL query parameters, and never return raw API keys in REST API responses. Store the Gemini API key in Windows Credential Manager via `keyring` (`SecretStoreProtocol`).
 
 ## 3. Standard Development Workflow
 

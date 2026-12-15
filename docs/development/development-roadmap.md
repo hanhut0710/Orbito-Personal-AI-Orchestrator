@@ -1,7 +1,7 @@
 # Orbito — Development Roadmap
 
-> **Document Status**: **Phase 0–4 Complete — Ready for Phase 5**  
-> Phases 0–4 are **Confirmed** and complete. Phase 5 below covers hardening, local Ollama model evaluation, and Windows desktop packaging per [ADR-0001](../architecture/decisions/0001-database-domain-schema-and-undo.md) through [ADR-0004](../architecture/decisions/0004-agent-runtime-protocol-risk-and-memory-retrieval.md).
+> **Document Status**: **Phase 0–4.5 Complete — Phase 5 (Hardening, Gemini Evaluation & Windows Packaging) Next**  
+> Phases 0–4.5 are **Confirmed** and complete. Following pre-Phase 5 hardware testing on RTX/GTX 2050 (4GB VRAM), [ADR-0005](../architecture/decisions/0005-gemini-api-llm-runtime-and-credential-storage.md) has been **Confirmed** and implemented in Phase 4.5, migrating the LLM runtime to Google Gemini API (BYOK) with Windows Credential Manager storage (`keyring`) ahead of Phase 5 evaluation, hardening, and Windows packaging.
 
 ---
 
@@ -52,7 +52,7 @@
 
 ---
 
-### Phase 4: AI Agent Foundation (LangGraph + Ollama) *(Confirmed — Complete)*
+### Phase 4: AI Agent Foundation (LangGraph + Initial Ollama Runtime) *(Confirmed — Complete; LLM Runtime Amended by ADR-0005)*
 **Goal**: Introduce safe, inspectable AI orchestration strictly on top of Application Services.
 - Implemented async Ollama HTTP adapter (`modules/agent/ollama_client.py`) with `/api/v1/agent/ollama/health` and graceful offline fallback.
 - Wired `AsyncSqliteSaver` on isolated `agent_checkpoints.db` (`modules/agent/graph.py`) with LangGraph `interrupt(...)` / `Command(resume=...)` workflow (`retrieve_context → plan_and_propose → risk_and_approval_gate → execute_approved → finalize`).
@@ -62,25 +62,31 @@
 
 ---
 
-### Phase 5: Hardening, Evaluation & Windows Packaging *(Next Active Phase — Proposed)*
-**Goal**: Make Orbito dependable and distributable for daily personal execution.
-- Prompt and tool-calling reliability evaluation across target local Ollama models.
-- Edge-case verification (Ollama offline, malformed tool calls, concurrent UI + agent edits triggering Undo version conflict, Windows shutdown/zombie-process checks).
-- Package FastAPI backend for Windows desktop distribution (bundled standalone Python runtime or PyInstaller `onedir` sidecar) and validate full Tauri 2 installer.
-- **Exit Criteria**: Passing automated test suite, verified offline resilience, and clean Windows desktop build.
+### Phase 4.5: LLM Runtime Migration to Google Gemini API (BYOK) & Credential Storage *(Confirmed per ADR-0005 — Complete)*
+**Goal**: Replace local Ollama with Google Gemini API (`gemini-3.5-flash-lite` default) via `httpx` and store the user's API key securely in Windows Credential Manager (`keyring`), while preserving 100% local-first SQLite storage and offline deterministic workspace functionality.
+- Added `keyring` and `tzdata` (for Windows IANA timezone support) to `apps/backend/pyproject.toml` and implemented `shared/secrets.py` (`SecretStoreProtocol`, `KeyringSecretStore` under Windows Credential Manager service `Orbito` / `gemini_api_key`, `InMemorySecretStore`, `mask_api_key`, `scrub_secret`).
+- Added Alembic migration `0002_replace_ollama_with_llm_preferences.py` (`batch_alter_table`: `ollama_base_url`/`ollama_model` → `llm_base_url`/`llm_model` with Gemini defaults and reversible `downgrade`).
+- Updated `modules/preferences/` (`GET` returns `llm_api_key_configured` + `llm_api_key_masked`; added `PUT`/`DELETE /api/v1/preferences/llm-api-key`; zero raw keys persisted in SQLite or logs).
+- Replaced `modules/agent/ollama_client.py` with `modules/agent/llm_client.py` (`LLMClientProtocol`, `LLMUnavailableError`, `GeminiHttpClient` using `x-goog-api-key` header, `responseMimeType: "application/json"`, Gemini 2.5 thought-part filtering, and secret scrubbing); updated health route to `GET /api/v1/agent/llm/health`.
+- Hardened `modules/agent/graph.py`: injected `current_date` (`YYYY-MM-DD` per `user_preferences.timezone`) and `blocking_task_ids`/`goals`/`milestones` into `retrieve_context`, read API keys only at call time (never serialized into `agent_checkpoints.db`), and documented exact valid enums + `YYYY-MM-DD` / UUID grounding rules in `SYSTEM_PROMPT`.
+- Updated `apps/desktop` (`PreferencesView`, `AgentView`, `App.tsx`, `api/client.ts`, `api/types.ts`) for Gemini model presets, masked Windows Credential Manager key management, on-demand Test Connection, and privacy disclosure.
+- **Exit Criteria Met**: Verified Alembic `0001 → 0002 → -1 → head` roundtrip, 30/30 backend `pytest`, clean `ruff`, strict `mypy` (51 files), live Windows Credential Manager (`WinVaultKeyring`) roundtrip, and 8/8 frontend `vitest`, `eslint`, `tsc --noEmit`, and `vite build`.
 
 ---
 
-## 3. Remaining Minor Sequencing Questions (Before Scaffolding Phase 2)
-
-1. **Vertical Slice vs. Backend-First**: Confirm whether to build all Phase 2 backend modules (`planning`, `preferences`, `conversations`, `memories`, `audit/undo`) before starting Phase 3 UI, or deliver a thin vertical slice first.
-2. **Test & Lint Tooling**: Confirm preferred Python (`pytest` + `ruff` + `mypy`/`pyright`) and TypeScript (`vitest` + `eslint`) tools before initializing `apps/backend` and `apps/desktop`.
+### Phase 5: Hardening, UI/UX Polish & Windows Packaging *(Planned — Follows Phase 4.5)*
+**Goal**: Make Orbito dependable, non-IT friendly, and distributable as a Windows desktop installer, grounded in the pre-Phase 5 Gemini 3.5 evaluation ([`agent-eval-gemini-baseline.md`](./agent-eval-gemini-baseline.md)). Detailed blueprint: [`docs/development/phase-5-implementation-plan.md`](./phase-5-implementation-plan.md).
+- **Phase 5A — Backend & Agent Hardening**: Fix SQLite FTS5 `AND → OR` + active preference/constraint memory retrieval (`TC-02`), compact `context_json` + bounded HTTP `429` auto-retry (`TC-11`), add real-time SSE streaming of `assistant_message` via Gemini `:streamGenerateContent` (`TC-01`), tune prompt for missing dates & auto conversation titling (`TC-04`, `UX-04`), and localize execution/error messages into clear non-IT Vietnamese (`TC-08`, `TC-17`).
+- **Phase 5B — UI/UX Polish (`apps/desktop`)**: Fix vertical/horizontal chat layout overflow + auto-scroll + `Shift+Enter` `<textarea>` + safe Markdown rendering (`UX-03`), optimistic user message display on send (`UX-04`), zero-friction auto-titled conversations with scope badges & delete confirmation (`UX-04`), per-conversation pending approval badges + reload alert banner (`UX-05`), and grouped non-IT Vietnamese Audit/Undo logs (`UX-06`).
+- **Phase 5C — Windows Desktop Packaging**: Confirm Python sidecar bundling choice (PyInstaller `onedir` recommended vs. `python-build-standalone`), wire release sidecar detection in `src-tauri/src/backend.rs` and `tauri.conf.json`, add `scripts/build-windows.ps1`, and validate clean Windows install + zero zombie backend processes.
+- **Exit Criteria**: Passing full backend (`pytest`, `ruff`, strict `mypy`), frontend (`vitest`, `eslint`, `tsc --noEmit`, `vite build`), Rust (`cargo test`), 24/24 re-verified Gemini + UI/UX evaluation checklist, and clean Windows installer build.
 
 ---
 
-## 4. Future Roadmap Horizon (Out of Initial Scope)
+## 3. Future Roadmap Horizon (Out of Initial Scope)
 
-- **Post-MVP Semantic Memory Retrieval**: Upgrade `memories` retrieval from SQLite FTS5 to local Ollama embedding models + vector search.
+- **Post-MVP Semantic Memory Retrieval**: Upgrade `memories` retrieval from SQLite FTS5 to embedding models + vector search.
+- **Optional Multi-Provider LLM Support**: Re-introduce local Ollama or additional OpenAI-compatible providers behind `LLMClientProtocol` if ever needed.
 - **Inline Proposal Card Editing**: Allow editing individual fields inside Proposal Cards before execution.
 - **Option A Cloud Identity**: Optional cloud sign-in kept completely separate from local SQLite tables.
 - **Local Export / Backup & Sync**: User-triggered export/import, optional backup strategies, or cross-device sync via future ADRs.

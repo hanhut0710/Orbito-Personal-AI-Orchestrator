@@ -1,30 +1,35 @@
-"""End-to-end tests for LangGraph + Ollama agent runtime, SSE, D-Block, and Undo (ADR-0004)."""
+"""End-to-end tests for LangGraph + Google Gemini API agent runtime, SSE, D-Block, and Undo."""
 
 from __future__ import annotations
 
+import asyncio
 import json
+import re
 import time
 from collections.abc import Generator
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
 
 from orbito.main import create_app
-from orbito.modules.agent.ollama_client import OllamaUnavailableError
-from orbito.modules.agent.schemas import OllamaHealthResponse
+from orbito.modules.agent.llm_client import GeminiHttpClient, LLMUnavailableError
+from orbito.modules.agent.schemas import LLMHealthResponse
 from orbito.shared.config import Settings
+from orbito.shared.secrets import InMemorySecretStore
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 TEST_TOKEN = "agent-test-token"
 AUTH_HEADERS = {"Authorization": f"Bearer {TEST_TOKEN}"}
+TEST_GEMINI_KEY = "AIzaSyFakeGeminiKeyForPytest9988"
 
 
-class FakeOllamaClient:
-    """Deterministic Ollama double for testing LangGraph workflows without live LLM calls."""
+class FakeLLMClient:
+    """Deterministic LLM double for testing LangGraph workflows without live Gemini calls."""
 
     def __init__(
         self,
@@ -34,28 +39,43 @@ class FakeOllamaClient:
     ) -> None:
         self.online = online
         self._responses = list(responses or [])
+        self.captured_calls: list[dict[str, Any]] = []
 
     async def check_health(
         self,
         *,
         base_url: str,
         configured_model: str,
-    ) -> OllamaHealthResponse:
-        if not self.online:
-            return OllamaHealthResponse(
+        api_key: str | None,
+    ) -> LLMHealthResponse:
+        if not api_key:
+            return LLMHealthResponse(
                 online=False,
+                provider="gemini",
                 base_url=base_url,
                 configured_model=configured_model,
-                available_models=[],
+                api_key_configured=False,
                 model_available=False,
-                error="Ollama offline (simulated).",
+                error="Gemini API key is not configured.",
             )
-        return OllamaHealthResponse(
+        if not self.online:
+            return LLMHealthResponse(
+                online=False,
+                provider="gemini",
+                base_url=base_url,
+                configured_model=configured_model,
+                api_key_configured=True,
+                model_available=False,
+                error="Google Gemini API offline (simulated).",
+            )
+        return LLMHealthResponse(
             online=True,
+            provider="gemini",
             base_url=base_url,
             configured_model=configured_model,
-            available_models=[configured_model],
+            api_key_configured=True,
             model_available=True,
+            available_models=[configured_model],
             error=None,
         )
 
@@ -64,10 +84,27 @@ class FakeOllamaClient:
         *,
         base_url: str,
         model: str,
-        messages: list[dict[str, str]],
+        api_key: str | None,
+        system_prompt: str,
+        user_prompt: str,
     ) -> str:
+        self.captured_calls.append(
+            {
+                "base_url": base_url,
+                "model": model,
+                "has_api_key": bool(api_key),
+                "system_prompt": system_prompt,
+                "user_prompt": user_prompt,
+            }
+        )
+        if not api_key:
+            raise LLMUnavailableError(
+                "Gemini API key is not configured.",
+                code="llm_not_configured",
+                status_code=503,
+            )
         if not self.online:
-            raise OllamaUnavailableError("Ollama offline (simulated).")
+            raise LLMUnavailableError("Google Gemini API offline (simulated).")
         payload = self._responses.pop(0)
         return json.dumps(payload)
 
@@ -75,7 +112,9 @@ class FakeOllamaClient:
 def _make_agent_client(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    fake_ollama: FakeOllamaClient,
+    fake_llm: FakeLLMClient,
+    *,
+    api_key: str | None = TEST_GEMINI_KEY,
 ) -> Generator[TestClient, None, None]:
     monkeypatch.setenv("ORBITO_DATA_DIR", str(tmp_path))
     db_path = tmp_path / "orbito.db"
@@ -85,7 +124,12 @@ def _make_agent_client(
     command.upgrade(cfg, "head")
 
     settings = Settings(data_dir=tmp_path, auth_token=TEST_TOKEN, dev_mode=False)
-    app = create_app(settings, shutdown_callback=lambda: None, ollama_client=fake_ollama)
+    app = create_app(
+        settings,
+        shutdown_callback=lambda: None,
+        llm_client=fake_llm,
+        secret_store=InMemorySecretStore(api_key),
+    )
     with TestClient(app, headers=AUTH_HEADERS) as client:
         yield client
     app.state.engine.dispose()
@@ -110,31 +154,38 @@ def test_agent_interrupt_toggle_approve_execute_and_undo_proposal_group(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    fake = FakeOllamaClient(
+    fake = FakeLLMClient(
         responses=[
             {
                 "assistant_message": "I prepared 2 tasks for today.",
                 "proposals": [
                     {
                         "tool_name": "create_task",
-                        "arguments": {"title": "Write SSE client", "scheduled_date": "2026-12-13"},
+                        "arguments": {"title": "Write SSE client", "scheduled_date": "2026-12-14"},
                     },
                     {
                         "tool_name": "create_task",
                         "arguments": {"title": "Extra unwanted task"},
                     },
                 ],
-                "summary_update": "Planned SSE client implementation for 2026-12-13.",
+                "summary_update": "Planned SSE client implementation for 2026-12-14.",
             }
         ]
     )
 
     for client in _make_agent_client(tmp_path, monkeypatch, fake):
-        health = client.get("/api/v1/agent/ollama/health")
+        client.patch("/api/v1/preferences", json={"timezone": "Asia/Ho_Chi_Minh"})
+        health = client.get("/api/v1/agent/llm/health")
         assert health.status_code == 200
-        assert health.json()["online"] is True
+        health_body = health.json()
+        assert health_body["online"] is True
+        assert health_body["provider"] == "gemini"
+        assert health_body["api_key_configured"] is True
 
-        conv_id = client.post("/api/v1/conversations", json={"title": "Phase 4 Plan"}).json()["id"]
+        conv_id = client.post(
+            "/api/v1/conversations",
+            json={"title": "Phase 4.5 Plan"},
+        ).json()["id"]
         started = client.post(
             f"/api/v1/conversations/{conv_id}/runs",
             json={"prompt": "Plan my tasks for today"},
@@ -151,6 +202,17 @@ def test_agent_interrupt_toggle_approve_execute_and_undo_proposal_group(
         assert len(paused["proposals"]) == 2
         assert all(p["risk_level"] == "tier2" for p in paused["proposals"])
         assert (tmp_path / "agent_checkpoints.db").is_file()
+
+        # Verify current_date (YYYY-MM-DD) & timezone were injected into context JSON
+        assert len(fake.captured_calls) == 1
+        user_prompt = fake.captured_calls[0]["user_prompt"]
+        assert '"timezone": "Asia/Ho_Chi_Minh"' in user_prompt
+        assert re.search(r'"current_date": "\d{4}-\d{2}-\d{2}"', user_prompt) is not None
+
+        # Verify raw API key is NEVER persisted in orbito.db or agent_checkpoints.db
+        key_bytes = TEST_GEMINI_KEY.encode("utf-8")
+        assert key_bytes not in (tmp_path / "orbito.db").read_bytes()
+        assert key_bytes not in (tmp_path / "agent_checkpoints.db").read_bytes()
 
         # Approve ONLY the first task (Toggle Checklist G-A)
         first_log_id = paused["proposals"][0]["id"]
@@ -188,7 +250,7 @@ def test_agent_d_block_rejects_hard_delete_tool(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    fake = FakeOllamaClient(
+    fake = FakeLLMClient(
         responses=[
             {
                 "assistant_message": "Deleting the task permanently.",
@@ -211,7 +273,7 @@ def test_agent_auto_tier1_and_memory_always_hitl(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    fake = FakeOllamaClient(
+    fake = FakeLLMClient(
         responses=[
             {
                 "assistant_message": "Created a single task automatically.",
@@ -260,14 +322,15 @@ def test_agent_auto_tier1_and_memory_always_hitl(
         assert pending[0]["content"] == "Prefer morning standups"
 
 
-def test_agent_graceful_fallback_when_ollama_offline(
+def test_agent_graceful_fallback_when_unconfigured_or_offline(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    fake = FakeOllamaClient(online=False)
-    for client in _make_agent_client(tmp_path, monkeypatch, fake):
-        health = client.get("/api/v1/agent/ollama/health").json()
+    fake = FakeLLMClient(online=False)
+    for client in _make_agent_client(tmp_path, monkeypatch, fake, api_key=None):
+        health = client.get("/api/v1/agent/llm/health").json()
         assert health["online"] is False
+        assert health["api_key_configured"] is False
 
         conv_id = client.post("/api/v1/conversations", json={"title": "Offline Chat"}).json()["id"]
         run_id = client.post(
@@ -277,6 +340,171 @@ def test_agent_graceful_fallback_when_ollama_offline(
         final = _wait_for_run_status(client, run_id, {"completed"})
         assert "unavailable" in (final["assistant_message"] or "").lower()
 
-        # Manual CRUD remains 100% functional while Ollama is offline
+        # Manual CRUD remains 100% functional while Gemini API is unconfigured/offline
         created = client.post("/api/v1/tasks", json={"title": "Manual offline task"})
         assert created.status_code == 201
+
+
+def test_gemini_http_client_header_auth_json_mode_and_error_scrubbing() -> None:
+    """Verify GeminiHttpClient transport contract (ADR-0005) using httpx.MockTransport."""
+    secret_key = "AIzaSyTransportTestSecretKey1234"
+    seen_requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_requests.append(request)
+        # Hard security invariant: API key must be in header, NEVER in query string.
+        assert "key=" not in str(request.url)
+        assert request.headers.get("x-goog-api-key") == secret_key
+
+        if request.method == "GET" and request.url.path.endswith("/models"):
+            return httpx.Response(
+                200,
+                json={
+                    "models": [
+                        {
+                            "name": "models/gemini-3.5-flash-lite",
+                            "supportedGenerationMethods": ["generateContent"],
+                        },
+                        {
+                            "name": "models/text-embedding-004",
+                            "supportedGenerationMethods": ["embedContent"],
+                        },
+                        {
+                            "name": "models/gemini-3.5-flash",
+                            "supportedGenerationMethods": ["generateContent", "countTokens"],
+                        },
+                    ]
+                },
+            )
+
+        if request.method == "GET" and request.url.path.endswith("/models/missing-model"):
+            return httpx.Response(
+                404,
+                json={
+                    "error": {
+                        "message": f"models/missing-model is not found for v1beta ({secret_key})"
+                    }
+                },
+            )
+
+        if request.method == "POST" and request.url.path.endswith(
+            "/models/gemini-3.5-flash-lite:generateContent"
+        ):
+            payload = json.loads(request.content.decode("utf-8"))
+            assert payload["generationConfig"]["responseMimeType"] == "application/json"
+            assert payload["generationConfig"]["temperature"] == 0.2
+            return httpx.Response(
+                200,
+                json={
+                    "candidates": [
+                        {
+                            "content": {
+                                "parts": [
+                                    {"thought": True, "text": "internal reasoning"},
+                                    {
+                                        "text": json.dumps(
+                                            {"assistant_message": "OK", "proposals": []}
+                                        )
+                                    },
+                                ]
+                            }
+                        }
+                    ]
+                },
+            )
+
+        if request.url.path.endswith("/models/rate-limited:generateContent"):
+            return httpx.Response(
+                429,
+                json={"error": {"message": f"Quota exceeded for {secret_key}"}},
+            )
+
+        if request.url.path.endswith("/models/bad-key:generateContent"):
+            return httpx.Response(
+                403,
+                json={"error": {"message": f"API key not valid: {secret_key}"}},
+            )
+
+        return httpx.Response(404, json={"error": {"message": "Model not found"}})
+
+    client = GeminiHttpClient(transport=httpx.MockTransport(handler))
+    base_url = "https://generativelanguage.googleapis.com/v1beta"
+
+    # 1. Missing API key returns immediately without making an outbound HTTP call
+    unconfigured = asyncio.run(
+        client.check_health(
+            base_url=base_url,
+            configured_model="gemini-3.5-flash-lite",
+            api_key=None,
+        )
+    )
+    assert unconfigured.online is False
+    assert unconfigured.api_key_configured is False
+    assert len(seen_requests) == 0
+
+    # 2. Valid health check passes x-goog-api-key header and lists generateContent models only
+    healthy = asyncio.run(
+        client.check_health(
+            base_url=base_url,
+            configured_model="gemini-3.5-flash-lite",
+            api_key=secret_key,
+        )
+    )
+    assert healthy.online is True
+    assert healthy.api_key_configured is True
+    assert healthy.model_available is True
+    assert healthy.available_models == ["gemini-3.5-flash-lite", "gemini-3.5-flash"]
+
+    # 2b. Missing configured model reports scrubbed 404 detail AND preserves available_models
+    missing_model = asyncio.run(
+        client.check_health(
+            base_url=base_url,
+            configured_model="missing-model",
+            api_key=secret_key,
+        )
+    )
+    assert missing_model.online is False
+    assert missing_model.model_available is False
+    assert missing_model.available_models == ["gemini-3.5-flash-lite", "gemini-3.5-flash"]
+    assert "models/missing-model is not found for v1beta" in (missing_model.error or "")
+    assert secret_key not in (missing_model.error or "")
+
+    # 3. Valid chat_json filters out Gemini thought parts and returns pure JSON text
+    raw_json = asyncio.run(
+        client.chat_json(
+            base_url=base_url,
+            model="gemini-3.5-flash-lite",
+            api_key=secret_key,
+            system_prompt="Return JSON",
+            user_prompt="Hello",
+        )
+    )
+    assert json.loads(raw_json) == {"assistant_message": "OK", "proposals": []}
+
+    # 4. 429 rate limit raises LLMUnavailableError without leaking raw secret
+    with pytest.raises(LLMUnavailableError) as rate_exc:
+        asyncio.run(
+            client.chat_json(
+                base_url=base_url,
+                model="rate-limited",
+                api_key=secret_key,
+                system_prompt="Return JSON",
+                user_prompt="Hello",
+            )
+        )
+    assert rate_exc.value.code == "llm_rate_limited"
+    assert secret_key not in rate_exc.value.message
+
+    # 5. 403 invalid key raises auth error without leaking raw secret
+    with pytest.raises(LLMUnavailableError) as auth_exc:
+        asyncio.run(
+            client.chat_json(
+                base_url=base_url,
+                model="bad-key",
+                api_key=secret_key,
+                system_prompt="Return JSON",
+                user_prompt="Hello",
+            )
+        )
+    assert auth_exc.value.code == "llm_auth_error"
+    assert secret_key not in auth_exc.value.message

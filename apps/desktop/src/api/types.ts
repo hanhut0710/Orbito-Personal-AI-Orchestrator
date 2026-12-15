@@ -172,8 +172,10 @@ export interface ProgressSummary {
 
 export interface UserPreferences {
   id: number;
-  ollama_base_url: string;
-  ollama_model: string;
+  llm_base_url: string;
+  llm_model: string;
+  llm_api_key_configured: boolean;
+  llm_api_key_masked: string | null;
   timezone: string;
   work_day_start: string;
   work_day_end: string;
@@ -182,12 +184,16 @@ export interface UserPreferences {
 }
 
 export interface UserPreferencesUpdate {
-  ollama_base_url?: string;
-  ollama_model?: string;
+  llm_base_url?: string;
+  llm_model?: string;
   timezone?: string;
   work_day_start?: string;
   work_day_end?: string;
   default_approval_mode?: ApprovalMode;
+}
+
+export interface LlmApiKeyUpdate {
+  api_key: string;
 }
 
 export interface Memory {
@@ -309,12 +315,14 @@ export interface AgentActionLog {
   created_at: string;
 }
 
-export interface OllamaHealth {
+export interface LlmHealth {
   online: boolean;
+  provider: string;
   base_url: string;
   configured_model: string;
-  available_models: string[];
+  api_key_configured: boolean;
   model_available: boolean;
+  available_models: string[];
   error: string | null;
 }
 

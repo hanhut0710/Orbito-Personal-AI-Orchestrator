@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 
 from orbito.main import create_app
 from orbito.shared.config import Settings
+from orbito.shared.secrets import InMemorySecretStore
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 TEST_TOKEN = "test-session-token-for-pytest"
@@ -37,7 +38,11 @@ def api_client(
         auth_token=TEST_TOKEN,
         dev_mode=False,
     )
-    app = create_app(settings, shutdown_callback=lambda: None)
+    app = create_app(
+        settings,
+        shutdown_callback=lambda: None,
+        secret_store=InMemorySecretStore(),
+    )
     with TestClient(app, headers=AUTH_HEADERS) as client:
         yield client
     app.state.engine.dispose()

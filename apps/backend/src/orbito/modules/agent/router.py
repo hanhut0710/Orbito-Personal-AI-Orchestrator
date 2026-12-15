@@ -1,4 +1,4 @@
-"""FastAPI REST + SSE router for the LangGraph + Ollama AI Agent (ADR-0004)."""
+"""FastAPI REST + SSE router for the LangGraph + Google Gemini AI Agent (ADR-0004 & ADR-0005)."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from orbito.modules.agent.schemas import (
     AgentRunCreate,
     AgentRunStartResponse,
     AgentRunStateResponse,
-    OllamaHealthResponse,
+    LLMHealthResponse,
 )
 
 router = APIRouter(prefix="/api/v1", tags=["agent"])
@@ -22,9 +22,9 @@ def _get_runner(request: Request) -> AgentRunManager:
     return runner
 
 
-@router.get("/agent/ollama/health", response_model=OllamaHealthResponse)
-async def ollama_health(request: Request) -> OllamaHealthResponse:
-    return await _get_runner(request).check_ollama_health()
+@router.get("/agent/llm/health", response_model=LLMHealthResponse)
+async def llm_health(request: Request) -> LLMHealthResponse:
+    return await _get_runner(request).check_llm_health()
 
 
 @router.post(

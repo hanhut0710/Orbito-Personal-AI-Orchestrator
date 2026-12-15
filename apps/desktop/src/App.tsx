@@ -17,10 +17,10 @@ import type {
   Conversation,
   DependentTaskSummary,
   Goal,
+  LlmHealth,
   Memory,
   MemoryType,
   Milestone,
-  OllamaHealth,
   Priority,
   Project,
   Task,
@@ -73,7 +73,8 @@ export function App({ injectedClient, todayOverride }: AppProps = {}) {
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [userLogs, setUserLogs] = useState<UserActionLog[]>([]);
   const [agentLogs, setAgentLogs] = useState<AgentActionLog[]>([]);
-  const [ollamaHealth, setOllamaHealth] = useState<OllamaHealth | null>(null);
+  const [llmHealth, setLlmHealth] = useState<LlmHealth | null>(null);
+  const [testingLlm, setTestingLlm] = useState(false);
   const [preferences, setPreferences] = useState<UserPreferences | null>(null);
 
   const [editingTask, setEditingTask] = useState<Task | null>(null);
@@ -109,25 +110,36 @@ export function App({ injectedClient, todayOverride }: AppProps = {}) {
     };
   }, [injectedClient]);
 
+  const refreshLlmHealth = useCallback(async () => {
+    if (!client) return;
+    setTestingLlm(true);
+    try {
+      const health = await client.getLlmHealth();
+      setLlmHealth(health);
+    } catch {
+      setLlmHealth(null);
+    } finally {
+      setTestingLlm(false);
+    }
+  }, [client]);
+
   const refreshWorkspace = useCallback(async () => {
     if (!client) return;
     try {
       await client.health();
       setBackendStatus("online");
-      const [g, p, m, t, pendingMem, activeMem, convs, logs, aLogs, prefs, oHealth] =
-        await Promise.all([
-          client.listGoals(false),
-          client.listProjects(false),
-          client.listMilestones(undefined, false),
-          client.listTasks({ includeArchived: false }),
-          client.listMemories({ status: "pending_review" }),
-          client.searchMemories(""),
-          client.listConversations(false),
-          client.listUserActions(50),
-          client.listAgentActions(50),
-          client.getPreferences(),
-          client.getOllamaHealth().catch(() => null),
-        ]);
+      const [g, p, m, t, pendingMem, activeMem, convs, logs, aLogs, prefs] = await Promise.all([
+        client.listGoals(false),
+        client.listProjects(false),
+        client.listMilestones(undefined, false),
+        client.listTasks({ includeArchived: false }),
+        client.listMemories({ status: "pending_review" }),
+        client.searchMemories(""),
+        client.listConversations(false),
+        client.listUserActions(50),
+        client.listAgentActions(50),
+        client.getPreferences(),
+      ]);
       setGoals(g);
       setProjects(p);
       setMilestones(m);
@@ -138,7 +150,6 @@ export function App({ injectedClient, todayOverride }: AppProps = {}) {
       setUserLogs(logs);
       setAgentLogs(aLogs);
       setPreferences(prefs);
-      setOllamaHealth(oHealth);
     } catch (err: unknown) {
       setBackendStatus("offline");
       setBanner({
@@ -154,8 +165,9 @@ export function App({ injectedClient, todayOverride }: AppProps = {}) {
   useEffect(() => {
     if (client) {
       void refreshWorkspace();
+      void refreshLlmHealth();
     }
-  }, [client, refreshWorkspace]);
+  }, [client, refreshWorkspace, refreshLlmHealth]);
 
   async function runAction(action: () => Promise<void>, successMessage?: string) {
     setBanner(null);
@@ -412,7 +424,10 @@ export function App({ injectedClient, todayOverride }: AppProps = {}) {
               agentLogs={agentLogs}
               goals={goals}
               projects={projects}
-              ollamaHealth={ollamaHealth}
+              llmHealth={llmHealth}
+              testingLlm={testingLlm}
+              onRefreshLlmHealth={refreshLlmHealth}
+              onOpenPreferences={() => setActiveNav("preferences")}
               onWorkspaceMutated={refreshWorkspace}
             />
           )}
@@ -487,11 +502,27 @@ export function App({ injectedClient, todayOverride }: AppProps = {}) {
             <PreferencesView
               key={preferences?.updated_at ?? "loading"}
               preferences={preferences}
+              llmHealth={llmHealth}
+              testingLlm={testingLlm}
               onSave={async (payload: UserPreferencesUpdate) => {
                 await runAction(async () => {
                   await client.updatePreferences(payload);
+                  await refreshLlmHealth();
                 }, "Preferences saved.");
               }}
+              onSaveApiKey={async (apiKey: string) => {
+                await runAction(async () => {
+                  await client.setLlmApiKey(apiKey);
+                  await refreshLlmHealth();
+                }, "Gemini API key saved to Windows Credential Manager.");
+              }}
+              onDeleteApiKey={async () => {
+                await runAction(async () => {
+                  await client.deleteLlmApiKey();
+                  await refreshLlmHealth();
+                }, "Gemini API key removed from Windows Credential Manager.");
+              }}
+              onTestConnection={refreshLlmHealth}
             />
           )}
         </main>

@@ -15,7 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from orbito.modules.agent.ollama_client import OllamaClientProtocol
+from orbito.modules.agent.llm_client import LLMClientProtocol
 from orbito.modules.agent.router import router as agent_router
 from orbito.modules.agent.runner import AgentRunManager
 from orbito.modules.audit.router import router as audit_router
@@ -26,6 +26,7 @@ from orbito.modules.preferences.router import router as preferences_router
 from orbito.shared.config import Settings, get_settings
 from orbito.shared.database import create_session_factory, create_sqlite_engine
 from orbito.shared.errors import OrbitoError
+from orbito.shared.secrets import KeyringSecretStore, SecretStoreProtocol
 from orbito.shared.security import LocalTokenAuthMiddleware
 
 
@@ -102,17 +103,20 @@ def create_app(
     settings: Settings | None = None,
     *,
     shutdown_callback: Callable[[], None] | None = None,
-    ollama_client: OllamaClientProtocol | None = None,
+    llm_client: LLMClientProtocol | None = None,
+    secret_store: SecretStoreProtocol | None = None,
 ) -> FastAPI:
     """Create and configure the Orbito FastAPI modular monolith application."""
     resolved_settings = settings or get_settings()
     engine = create_sqlite_engine(resolved_settings.orbito_db_path)
     session_factory = create_session_factory(engine)
+    resolved_secret_store: SecretStoreProtocol = secret_store or KeyringSecretStore()
     on_shutdown = shutdown_callback or _default_shutdown_trigger
     agent_runner = AgentRunManager(
         session_factory=session_factory,
         checkpoints_db_path=resolved_settings.checkpoints_db_path,
-        ollama_client=ollama_client,
+        llm_client=llm_client,
+        secret_store=resolved_secret_store,
     )
 
     if resolved_settings.parent_pid is not None:
@@ -137,6 +141,7 @@ def create_app(
     app.state.settings = resolved_settings
     app.state.engine = engine
     app.state.session_factory = session_factory
+    app.state.secret_store = resolved_secret_store
     app.state.agent_runner = agent_runner
 
     app.add_middleware(

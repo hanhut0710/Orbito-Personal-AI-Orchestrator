@@ -332,6 +332,6 @@ def execute_validated_tool(
 
 
 class ToolListSpec(BaseModel):
-    """Helper summary of allowed tools injected into the Ollama system prompt."""
+    """Helper summary of allowed tools injected into the LLM system prompt."""
 
     tools: list[str] = Field(default_factory=lambda: sorted(WRITE_TOOL_REGISTRY.keys()))

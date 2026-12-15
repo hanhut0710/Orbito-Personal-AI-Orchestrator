@@ -5,8 +5,8 @@ import { OrbitoApiClient, OrbitoApiError } from "./api/client";
 import type {
   AgentActionLog,
   Conversation,
+  LlmHealth,
   Memory,
-  OllamaHealth,
   Task,
   UserActionLog,
   UserPreferences,
@@ -83,13 +83,15 @@ const SAMPLE_LOGS: UserActionLog[] = [
 
 const SAMPLE_PREFS: UserPreferences = {
   id: 1,
-  ollama_base_url: "http://127.0.0.1:11434",
-  ollama_model: "qwen2.5:7b",
+  llm_base_url: "https://generativelanguage.googleapis.com/v1beta",
+  llm_model: "gemini-3.5-flash-lite",
+  llm_api_key_configured: true,
+  llm_api_key_masked: "AIza...7x9Q",
   timezone: "Asia/Ho_Chi_Minh",
   work_day_start: "09:00",
   work_day_end: "18:00",
   default_approval_mode: "always_ask",
-  updated_at: "2026-12-13T01:00:00Z",
+  updated_at: "2026-12-14T01:00:00Z",
 };
 
 const SAMPLE_CONVERSATIONS: Conversation[] = [
@@ -178,12 +180,14 @@ const SAMPLE_AGENT_LOGS: AgentActionLog[] = [
   },
 ];
 
-const SAMPLE_OLLAMA_HEALTH: OllamaHealth = {
+const SAMPLE_LLM_HEALTH: LlmHealth = {
   online: true,
-  base_url: "http://127.0.0.1:11434",
-  configured_model: "qwen2.5:7b",
-  available_models: ["qwen2.5:7b"],
+  provider: "gemini",
+  base_url: "https://generativelanguage.googleapis.com/v1beta",
+  configured_model: "gemini-3.5-flash-lite",
+  api_key_configured: true,
   model_available: true,
+  available_models: ["gemini-3.5-flash-lite", "gemini-3.5-flash"],
   error: null,
 };
 
@@ -205,7 +209,7 @@ function createStubClient(): OrbitoApiClient {
   vi.spyOn(client, "listUserActions").mockResolvedValue(SAMPLE_LOGS);
   vi.spyOn(client, "listAgentActions").mockResolvedValue(SAMPLE_AGENT_LOGS);
   vi.spyOn(client, "getPreferences").mockResolvedValue(SAMPLE_PREFS);
-  vi.spyOn(client, "getOllamaHealth").mockResolvedValue(SAMPLE_OLLAMA_HEALTH);
+  vi.spyOn(client, "getLlmHealth").mockResolvedValue(SAMPLE_LLM_HEALTH);
   vi.spyOn(client, "getAgentRun").mockResolvedValue({
     run_id: "run-1",
     conversation_id: "conv-1",
@@ -311,6 +315,55 @@ describe("Orbito App Workspace", () => {
     fireEvent.click(screen.getByRole("button", { name: "Undo Group" }));
     await waitFor(() => {
       expect(undoGroupSpy).toHaveBeenCalledWith("grp-done-123");
+    });
+  });
+
+  it("manages Gemini API key, Test Connection, and Privacy Disclosure in Preferences", async () => {
+    const client = createStubClient();
+    const setKeySpy = vi.spyOn(client, "setLlmApiKey").mockResolvedValue({
+      ...SAMPLE_PREFS,
+      llm_api_key_configured: true,
+      llm_api_key_masked: "AIza...9999",
+      updated_at: "2026-12-14T02:00:00Z",
+    });
+    const deleteKeySpy = vi.spyOn(client, "deleteLlmApiKey").mockResolvedValue({
+      ...SAMPLE_PREFS,
+      llm_api_key_configured: false,
+      llm_api_key_masked: null,
+      updated_at: "2026-12-14T02:05:00Z",
+    });
+
+    render(<App injectedClient={client} todayOverride={TODAY} />);
+    await screen.findByText("Review Phase 3 UI");
+
+    // Open Preferences tab -> shows masked Windows Credential Manager status and Privacy Disclosure
+    fireEvent.click(screen.getByRole("button", { name: /Preferences/i }));
+    expect(
+      await screen.findByText(/Stored in Windows Credential Manager \(AIza\.\.\.7x9Q\)/i),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Privacy Disclosure:/i)).toBeInTheDocument();
+
+    // Gemini Model dropdown is restricted strictly to gemini-3.5-flash-lite and gemini-3.5-flash
+    const modelSelect = screen.getByLabelText("Gemini Model") as HTMLSelectElement;
+    expect(Array.from(modelSelect.options).map((opt) => opt.value)).toEqual([
+      "gemini-3.5-flash-lite",
+      "gemini-3.5-flash",
+    ]);
+    fireEvent.change(modelSelect, { target: { value: "gemini-3.5-flash" } });
+    expect(modelSelect).toHaveValue("gemini-3.5-flash");
+
+    // Save a new Gemini API key
+    const keyInput = screen.getByLabelText("Gemini API Key");
+    fireEvent.change(keyInput, { target: { value: "AIzaSyNewExampleKey9999" } });
+    fireEvent.click(screen.getByRole("button", { name: /Save Key/i }));
+    await waitFor(() => {
+      expect(setKeySpy).toHaveBeenCalledWith("AIzaSyNewExampleKey9999");
+    });
+
+    // Remove the stored key
+    fireEvent.click(screen.getByRole("button", { name: /Remove Key/i }));
+    await waitFor(() => {
+      expect(deleteKeySpy).toHaveBeenCalledTimes(1);
     });
   });
 });

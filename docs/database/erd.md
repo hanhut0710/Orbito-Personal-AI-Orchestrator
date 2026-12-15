@@ -1,7 +1,7 @@
 # Orbito — MVP Domain Model & Database Schema (ERD)
 
-> **Document Status**: **Confirmed MVP Schema Baseline** (Phase 1 Sign-Off — see [ADR-0001](../architecture/decisions/0001-database-domain-schema-and-undo.md))  
-> Core tables, relationships, deletion rules, and Undo invariants below are **Confirmed** for Phase 2 implementation. Secondary index tuning and post-MVP extensions remain explicitly separated below.
+> **Document Status**: **Confirmed MVP Schema Baseline** (Phase 1 Sign-Off — see [ADR-0001](../architecture/decisions/0001-database-domain-schema-and-undo.md), amended by [ADR-0005](../architecture/decisions/0005-gemini-api-llm-runtime-and-credential-storage.md) for `user_preferences` LLM fields; Alembic migration `0002` implemented in Phase 4.5)  
+> Core tables, relationships, deletion rules, and Undo invariants below are **Confirmed**. Secondary index tuning and post-MVP extensions remain explicitly separated below.
 
 ---
 
@@ -98,8 +98,8 @@ erDiagram
 
     USER_PREFERENCES {
         int id PK "CHECK (id = 1)"
-        text ollama_base_url
-        text ollama_model
+        text llm_base_url "default Gemini v1beta (ADR-0005)"
+        text llm_model "default gemini-3.5-flash-lite (ADR-0005)"
         text timezone
         text work_day_start "HH:MM"
         text work_day_end "HH:MM"
@@ -208,6 +208,9 @@ erDiagram
    - Every domain mutation increments `entity.version` and writes its audit row (`before_state_json`, `after_state_json`, `after_version`) within the **same SQLite transaction**.
    - One-click Undo is supported in MVP for both `user_action_logs` and `agent_action_logs` across `create`, `update`, `archive`, `unarchive`, `add_dep`, `remove_dep`, and batched agent proposals (`proposal_group_id`), provided `current.version == log.after_version`.
    - `Hard Delete` is **not undoable** (and is blocked for the AI agent in MVP per `D-Block`).
+7. **User Preferences & Secret Separation (`user_preferences`, ADR-0005)**:
+   - `user_preferences` stores only non-secret configuration (`llm_base_url`, `llm_model`, `timezone`, work hours, `default_approval_mode`).
+   - The Google Gemini API key is **never stored in `orbito.db`**; it is managed exclusively in Windows Credential Manager via `keyring` (`SecretStoreProtocol`).
 
 ---
 

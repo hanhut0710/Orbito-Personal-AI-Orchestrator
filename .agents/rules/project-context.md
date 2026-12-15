@@ -26,12 +26,13 @@ Do not substitute or add competing frameworks without explicit human approval:
 | Local database | SQLite |
 | Data validation | Pydantic |
 | Agent orchestration | LangGraph |
-| Local LLM runtime | Ollama |
+| LLM runtime (BYOK) | Google Gemini API (REST via `httpx`, default `gemini-3.5-flash-lite`, per ADR-0005) |
+| Secret storage | Windows Credential Manager (`keyring` via `SecretStoreProtocol`) |
 
 ## Confirmed Scope Boundaries
 
 ### In Scope (Confirmed Direction)
-- Single-user local-first desktop execution powered by local SQLite storage and Ollama.
+- Single-user local-first desktop execution powered by local SQLite storage and Google Gemini API (BYOK) for AI workflows (manual workspace remains 100% offline-capable).
 - Structured management of the initial domain model:
   - Primary hierarchy: `Goals → Projects → Milestones → Tasks`
   - Supporting entities: `Task Dependencies`, `User Preferences`, `Conversations`, `Memories`, `Action Logs`

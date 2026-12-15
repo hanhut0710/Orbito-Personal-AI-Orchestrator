@@ -1,6 +1,8 @@
-# Orbito — Agent Baseline Evaluation (`qwen3:4b`)
+# Orbito — Agent Baseline Evaluation (`qwen3:4b`) — Archived
 
-> **Mục đích**: Ghi nhận kết quả chạy thử nghiệm thực tế (Pre-Phase 5 Baseline) các tình huống phổ biến với model local `qwen3:4b` trước khi tối ưu prompt, tool-calling và hardening ở **Phase 5**.
+> **Trạng thái**: **Superseded by [ADR-0005](../architecture/decisions/0005-gemini-api-llm-runtime-and-credential-storage.md)**  
+> **Kết quả thực tế (2026-12-14)**: Khi chạy thực tế với `qwen3:4b` trên GPU **RTX/GTX 2050 (4GB VRAM)**, ngay cả câu chào `"hello"` đã mất **> 60 giây** và **TC-01 bị timeout**. Dự án đã quyết định chuyển sang **Google Gemini API (BYOK)** + **Windows Credential Manager**.  
+> Bộ đánh giá chính thức mới cho Phase 5 xem tại: [`docs/development/agent-eval-gemini-baseline.md`](./agent-eval-gemini-baseline.md).
 
 ---
 

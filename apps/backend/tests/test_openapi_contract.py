@@ -8,11 +8,16 @@ from fastapi.testclient import TestClient
 
 from orbito.main import create_app
 from orbito.shared.config import Settings
+from orbito.shared.secrets import InMemorySecretStore
 
 
 def test_openapi_schema_exposes_all_phase2_modules(tmp_path: Path) -> None:
     settings = Settings(data_dir=tmp_path, auth_token=None, dev_mode=True)
-    app = create_app(settings, shutdown_callback=lambda: None)
+    app = create_app(
+        settings,
+        shutdown_callback=lambda: None,
+        secret_store=InMemorySecretStore(),
+    )
 
     with TestClient(app) as client:
         resp = client.get("/openapi.json")
@@ -27,6 +32,8 @@ def test_openapi_schema_exposes_all_phase2_modules(tmp_path: Path) -> None:
         "/api/v1/health",
         "/internal/shutdown",
         "/api/v1/preferences",
+        "/api/v1/preferences/llm-api-key",
+        "/api/v1/agent/llm/health",
         "/api/v1/goals",
         "/api/v1/projects",
         "/api/v1/milestones",
@@ -51,3 +58,4 @@ def test_openapi_schema_exposes_all_phase2_modules(tmp_path: Path) -> None:
     }
     missing = required_paths - paths
     assert missing == set(), f"Missing OpenAPI paths: {sorted(missing)}"
+    assert "/api/v1/agent/ollama/health" not in paths
