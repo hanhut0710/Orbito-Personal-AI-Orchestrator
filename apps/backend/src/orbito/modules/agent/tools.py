@@ -160,13 +160,14 @@ def validate_and_classify_proposals(
     for spec in proposals:
         if spec.tool_name.startswith("delete_") or "hard_delete" in spec.tool_name:
             raise ValidationError(
-                f"Tool '{spec.tool_name}' is blocked in MVP (D-Block: use archive_task instead).",
+                "Thao tác xóa vĩnh viễn bị khóa đối với Trợ lý AI (chính sách D-Block). "
+                "Vui lòng dùng lưu trữ (archive_task) hoặc tự xóa trong giao diện.",
                 details={"tool_name": spec.tool_name},
             )
         meta = WRITE_TOOL_REGISTRY.get(spec.tool_name)
         if meta is None:
             raise ValidationError(
-                f"Unknown or unsupported agent tool '{spec.tool_name}'.",
+                f"Trợ lý AI đề xuất thao tác chưa được hỗ trợ ('{spec.tool_name}').",
                 details={"tool_name": spec.tool_name},
             )
 
@@ -291,10 +292,12 @@ def execute_validated_tool(
 
     if tool_name == "add_task_dependency":
         parsed_d = DependencyToolArgs.model_validate(arguments)
+        task_info = planning.get_task(parsed_d.task_id)
+        prereq_info = planning.get_task(parsed_d.depends_on_task_id)
         dep = planning.add_task_dependency(parsed_d.task_id, parsed_d.depends_on_task_id)
         return ExecutionOutcome(
             target_entity_id=dep.task_id,
-            target_title=f"{dep.task_id} -> {dep.depends_on_task_id}",
+            target_title=f"{task_info.title} -> {prereq_info.title}",
             after_version=None,
             before_state=None,
             after_state={"task_id": dep.task_id, "depends_on_task_id": dep.depends_on_task_id},
@@ -302,10 +305,12 @@ def execute_validated_tool(
 
     if tool_name == "remove_task_dependency":
         parsed_r = DependencyToolArgs.model_validate(arguments)
+        task_info = planning.get_task(parsed_r.task_id)
+        prereq_info = planning.get_task(parsed_r.depends_on_task_id)
         planning.remove_task_dependency(parsed_r.task_id, parsed_r.depends_on_task_id)
         return ExecutionOutcome(
             target_entity_id=parsed_r.task_id,
-            target_title=f"{parsed_r.task_id} -> {parsed_r.depends_on_task_id}",
+            target_title=f"{task_info.title} -> {prereq_info.title}",
             after_version=None,
             before_state={
                 "task_id": parsed_r.task_id,

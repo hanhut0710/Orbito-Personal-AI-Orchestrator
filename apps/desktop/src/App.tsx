@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Bot,
   Brain,
@@ -8,6 +8,7 @@ import {
   RefreshCw,
   RotateCcw,
   Settings,
+  ShieldAlert,
 } from "lucide-react";
 
 import { OrbitoApiClient, OrbitoApiError } from "./api/client";
@@ -37,6 +38,7 @@ import { HierarchyView } from "./components/HierarchyView";
 import { MemoriesView } from "./components/MemoriesView";
 import { PreferencesView } from "./components/PreferencesView";
 import { TaskEditorModal } from "./components/TaskEditorModal";
+import { getFriendlyActionTypeLabel, getFriendlyErrorMessage } from "./utils/friendlyLabels";
 
 type NavSection = "dashboard" | "hierarchy" | "agent" | "memories" | "audit" | "preferences";
 
@@ -83,6 +85,8 @@ export function App({ injectedClient, todayOverride }: AppProps = {}) {
     dependents: DependentTaskSummary[];
   } | null>(null);
   const [banner, setBanner] = useState<{ type: "error" | "info"; text: string } | null>(null);
+  const [selectedAgentConvId, setSelectedAgentConvId] = useState<string>("");
+  const [dismissedApprovalCount, setDismissedApprovalCount] = useState<number | null>(null);
 
   useEffect(() => {
     if (injectedClient) {
@@ -180,7 +184,7 @@ export function App({ injectedClient, todayOverride }: AppProps = {}) {
     } catch (err: unknown) {
       setBanner({
         type: "error",
-        text: err instanceof OrbitoApiError ? err.message : "Operation failed.",
+        text: getFriendlyErrorMessage(err, "Thao tác chưa thể hoàn tất."),
       });
     }
   }
@@ -191,7 +195,7 @@ export function App({ injectedClient, todayOverride }: AppProps = {}) {
     try {
       await client.archiveTask(task.id, false);
       await refreshWorkspace();
-      setBanner({ type: "info", text: `Archived "${task.title}".` });
+      setBanner({ type: "info", text: `Đã lưu trữ "${task.title}".` });
     } catch (err: unknown) {
       if (err instanceof OrbitoApiError && err.code === "task_blocks_dependents") {
         const dependents = Array.isArray(err.details.dependent_tasks)
@@ -202,7 +206,7 @@ export function App({ injectedClient, todayOverride }: AppProps = {}) {
       }
       setBanner({
         type: "error",
-        text: err instanceof Error ? err.message : "Failed to archive task.",
+        text: getFriendlyErrorMessage(err, "Không thể lưu trữ công việc."),
       });
     }
   }
@@ -214,9 +218,37 @@ export function App({ injectedClient, todayOverride }: AppProps = {}) {
       log.action_type !== "undo",
   );
 
-  const pendingApprovalCount = agentLogs.filter(
-    (log) => log.approval_status === "awaiting_approval",
-  ).length;
+  const { pendingApprovalsByConv, totalPendingApprovals, firstPendingConvId } = useMemo(() => {
+    const byConv: Record<string, number> = {};
+    let total = 0;
+    let firstConv: string | null = null;
+    for (const log of agentLogs) {
+      if (log.approval_status === "awaiting_approval") {
+        total += 1;
+        if (log.conversation_id) {
+          byConv[log.conversation_id] = (byConv[log.conversation_id] ?? 0) + 1;
+          if (!firstConv) {
+            firstConv = log.conversation_id;
+          }
+        }
+      }
+    }
+    return {
+      pendingApprovalsByConv: byConv,
+      totalPendingApprovals: total,
+      firstPendingConvId: firstConv,
+    };
+  }, [agentLogs]);
+
+  const showPendingApprovalBanner =
+    totalPendingApprovals > 0 && dismissedApprovalCount !== totalPendingApprovals;
+
+  function handleJumpToPendingApprovals() {
+    if (firstPendingConvId) {
+      setSelectedAgentConvId(firstPendingConvId);
+    }
+    setActiveNav("agent");
+  }
 
   return (
     <div className="flex min-h-screen bg-slate-50 text-slate-900">
@@ -232,7 +264,7 @@ export function App({ injectedClient, todayOverride }: AppProps = {}) {
             [
               ["dashboard", "Dashboard", LayoutDashboard, null],
               ["hierarchy", "Goals & Projects", FolderKanban, null],
-              ["agent", "AI Agent", Bot, pendingApprovalCount > 0 ? pendingApprovalCount : null],
+              ["agent", "AI Agent", Bot, totalPendingApprovals > 0 ? totalPendingApprovals : null],
               [
                 "memories",
                 "Memories",
@@ -285,7 +317,7 @@ export function App({ injectedClient, todayOverride }: AppProps = {}) {
       </aside>
 
       {/* Main Content */}
-      <div className="flex flex-1 flex-col">
+      <div className="flex min-w-0 flex-1 flex-col">
         <header className="flex items-center justify-between border-b border-slate-200 bg-white px-6 py-3.5">
           <h2 className="text-base font-semibold capitalize text-slate-900">{activeNav}</h2>
           <div className="flex items-center gap-2">
@@ -295,12 +327,12 @@ export function App({ injectedClient, todayOverride }: AppProps = {}) {
                 onClick={() =>
                   void runAction(async () => {
                     await client.undoUserAction(latestUndoableLog.id);
-                  }, "Reverted latest action.")
+                  }, "Đã hoàn tác thao tác gần nhất.")
                 }
                 className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
-                Undo Last ({latestUndoableLog.action_type})
+                Undo Last ({getFriendlyActionTypeLabel(latestUndoableLog.action_type)})
               </button>
             )}
             <button
@@ -314,7 +346,35 @@ export function App({ injectedClient, todayOverride }: AppProps = {}) {
           </div>
         </header>
 
-        <main className="flex-1 p-6">
+        <main className="min-w-0 flex-1 p-6">
+          {showPendingApprovalBanner && (
+            <div
+              role="status"
+              className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-4 py-2.5 text-sm text-amber-900"
+            >
+              <span className="flex items-center gap-2 font-medium">
+                <ShieldAlert className="h-4 w-4 shrink-0 text-amber-700" />
+                Bạn có {totalPendingApprovals} đề xuất từ Trợ lý AI đang chờ duyệt.
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleJumpToPendingApprovals}
+                  className="rounded-md bg-amber-600 px-3 py-1 text-xs font-semibold text-white hover:bg-amber-700"
+                >
+                  Xem &amp; duyệt ngay
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDismissedApprovalCount(totalPendingApprovals)}
+                  className="text-xs font-semibold text-amber-800 underline"
+                >
+                  Ẩn
+                </button>
+              </div>
+            </div>
+          )}
+
           {banner && (
             <div
               role="alert"
@@ -422,6 +482,9 @@ export function App({ injectedClient, todayOverride }: AppProps = {}) {
               client={client}
               conversations={conversations}
               agentLogs={agentLogs}
+              pendingApprovalsByConv={pendingApprovalsByConv}
+              selectedConvId={selectedAgentConvId}
+              onSelectConvId={setSelectedAgentConvId}
               goals={goals}
               projects={projects}
               llmHealth={llmHealth}

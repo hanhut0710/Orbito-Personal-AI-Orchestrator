@@ -78,3 +78,15 @@ def test_conversation_messages_and_cross_thread_summaries(api_client: TestClient
     ).json()
     assert [s["id"] for s in summaries] == [c2]
     assert "algorithms" in summaries[0]["summary"]
+
+
+def test_conversation_create_omitted_title_defaults_to_placeholder(
+    api_client: TestClient,
+) -> None:
+    created = api_client.post("/api/v1/conversations", json={})
+    assert created.status_code == 201
+    assert created.json()["title"] == "Hội thoại mới"
+
+    created_null = api_client.post("/api/v1/conversations", json={"title": None})
+    assert created_null.status_code == 201
+    assert created_null.json()["title"] == "Hội thoại mới"

@@ -83,3 +83,20 @@ class ConversationsRepository:
             .offset(offset)
         )
         return list(self._session.scalars(stmt).all())
+
+    def list_recent_messages(
+        self,
+        conversation_id: str,
+        *,
+        limit: int = 8,
+    ) -> list[ConversationMessage]:
+        """Return the latest `limit` messages in chronological order."""
+        stmt = (
+            select(ConversationMessage)
+            .where(ConversationMessage.conversation_id == conversation_id)
+            .order_by(desc(ConversationMessage.created_at), desc(ConversationMessage.id))
+            .limit(limit)
+        )
+        rows = list(self._session.scalars(stmt).all())
+        rows.reverse()
+        return rows

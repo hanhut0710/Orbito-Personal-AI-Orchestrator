@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Bot,
   Check,
@@ -13,7 +13,7 @@ import {
   X,
 } from "lucide-react";
 
-import { OrbitoApiClient, OrbitoApiError } from "../api/client";
+import { OrbitoApiClient } from "../api/client";
 import type {
   AgentActionLog,
   AgentDecisionKind,
@@ -24,11 +24,22 @@ import type {
   LlmHealth,
   Project,
 } from "../api/types";
+import {
+  formatProposalDetails,
+  getFriendlyErrorMessage,
+  getFriendlyLiveStatus,
+  getFriendlyRiskLabel,
+  getFriendlyToolLabel,
+} from "../utils/friendlyLabels";
+import { MarkdownMessage } from "./MarkdownMessage";
 
 interface AgentViewProps {
   client: OrbitoApiClient;
   conversations: Conversation[];
   agentLogs: AgentActionLog[];
+  pendingApprovalsByConv: Record<string, number>;
+  selectedConvId: string;
+  onSelectConvId: (convId: string) => void;
   goals: Goal[];
   projects: Project[];
   llmHealth: LlmHealth | null;
@@ -38,10 +49,15 @@ interface AgentViewProps {
   onWorkspaceMutated: () => Promise<void>;
 }
 
+const MAX_COMPOSER_HEIGHT_PX = 144;
+
 export function AgentView({
   client,
   conversations,
   agentLogs,
+  pendingApprovalsByConv,
+  selectedConvId,
+  onSelectConvId,
   goals,
   projects,
   llmHealth,
@@ -50,7 +66,6 @@ export function AgentView({
   onOpenPreferences,
   onWorkspaceMutated,
 }: AgentViewProps) {
-  const [selectedConvId, setSelectedConvId] = useState<string>(conversations[0]?.id ?? "");
   const [messages, setMessages] = useState<ConversationMessage[]>([]);
   const [activeRun, setActiveRun] = useState<AgentRunState | null>(null);
   const [selectedProposalIds, setSelectedProposalIds] = useState<Set<string>>(new Set());
@@ -58,30 +73,73 @@ export function AgentView({
   const [streamedText, setStreamedText] = useState<string>("");
   const [error, setError] = useState<string | null>(null);
 
-  // New conversation form
-  const [newTitle, setNewTitle] = useState("");
+  // Zero-friction new conversation scope selector
   const [scopeKind, setScopeKind] = useState<"global" | "goal" | "project">("global");
   const [scopeId, setScopeId] = useState("");
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
-  // Prompt input
+  // Multi-line composer state
   const [prompt, setPrompt] = useState("");
   const [busy, setBusy] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  const messagesContainerRef = useRef<HTMLDivElement | null>(null);
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const isNearBottomRef = useRef(true);
+
+  const scrollToBottom = useCallback((behavior: ScrollBehavior = "smooth") => {
+    const sentinel = messagesEndRef.current;
+    if (sentinel && typeof sentinel.scrollIntoView === "function") {
+      sentinel.scrollIntoView({ behavior, block: "end" });
+    }
+  }, []);
 
   // Keep selected conversation valid when conversations list changes.
   useEffect(() => {
     if (!selectedConvId && conversations.length > 0) {
-      setSelectedConvId(conversations[0]!.id);
+      onSelectConvId(conversations[0]!.id);
     } else if (
       selectedConvId &&
       conversations.length > 0 &&
       !conversations.some((c) => c.id === selectedConvId)
     ) {
-      setSelectedConvId(conversations[0]!.id);
+      onSelectConvId(conversations[0]!.id);
     }
-  }, [conversations, selectedConvId]);
+  }, [conversations, selectedConvId, onSelectConvId]);
 
   const activeConversation = conversations.find((c) => c.id === selectedConvId) ?? null;
+
+  const getScopeBadge = useCallback(
+    (conv: Conversation): { label: string; className: string } => {
+      if (conv.project_id) {
+        const proj = projects.find((p) => p.id === conv.project_id);
+        return {
+          label: `Dự án: ${proj?.title ?? "Không xác định"}`,
+          className: "bg-indigo-50 text-indigo-700 border border-indigo-200",
+        };
+      }
+      if (conv.goal_id) {
+        const goal = goals.find((g) => g.id === conv.goal_id);
+        return {
+          label: `Mục tiêu: ${goal?.title ?? "Không xác định"}`,
+          className: "bg-emerald-50 text-emerald-700 border border-emerald-200",
+        };
+      }
+      return {
+        label: "Toàn cục",
+        className: "bg-slate-100 text-slate-600 border border-slate-200",
+      };
+    },
+    [goals, projects],
+  );
+
+  // Auto-grow textarea height smoothly as the user types multi-line prompts.
+  useEffect(() => {
+    const el = composerRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, MAX_COMPOSER_HEIGHT_PX)}px`;
+  }, [prompt]);
 
   // Load messages + restore any persisted awaiting_approval run for the selected conversation.
   useEffect(() => {
@@ -92,6 +150,7 @@ export function AgentView({
     }
     let cancelled = false;
     setError(null);
+    isNearBottomRef.current = true;
     client
       .listConversationMessages(selectedConvId)
       .then((msgs) => {
@@ -99,7 +158,7 @@ export function AgentView({
       })
       .catch((err: unknown) => {
         if (!cancelled) {
-          setError(err instanceof Error ? err.message : "Failed to load conversation messages.");
+          setError(getFriendlyErrorMessage(err, "Không thể tải lịch sử hội thoại."));
         }
       });
 
@@ -135,52 +194,84 @@ export function AgentView({
     };
   }, [client, selectedConvId, agentLogs]);
 
+  // Auto-scroll to bottom when messages or live streamed text update (if user hasn't scrolled up).
+  useEffect(() => {
+    if (isNearBottomRef.current) {
+      scrollToBottom("auto");
+    }
+  }, [messages, streamedText, liveStatus, scrollToBottom]);
+
+  function handleMessagesScroll() {
+    const el = messagesContainerRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    isNearBottomRef.current = distanceFromBottom < 80;
+  }
+
   async function handleCreateConversation(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!newTitle.trim()) return;
+    if (scopeKind === "project" && !scopeId) return;
+    if (scopeKind === "goal" && !scopeId) return;
     setError(null);
     try {
       const created = await client.createConversation({
-        title: newTitle.trim(),
-        goal_id: scopeKind === "goal" && scopeId ? scopeId : null,
-        project_id: scopeKind === "project" && scopeId ? scopeId : null,
+        goal_id: scopeKind === "goal" ? scopeId : null,
+        project_id: scopeKind === "project" ? scopeId : null,
       });
-      setNewTitle("");
       setScopeId("");
       setScopeKind("global");
-      setSelectedConvId(created.id);
+      onSelectConvId(created.id);
       await onWorkspaceMutated();
     } catch (err: unknown) {
-      setError(err instanceof OrbitoApiError ? err.message : "Failed to create conversation.");
+      setError(getFriendlyErrorMessage(err, "Không thể tạo hội thoại mới."));
     }
   }
 
   async function handleDeleteConversation(convId: string) {
     setError(null);
+    setConfirmDeleteId(null);
     try {
       await client.deleteConversation(convId);
-      if (selectedConvId === convId) setSelectedConvId("");
+      if (selectedConvId === convId) onSelectConvId("");
       await onWorkspaceMutated();
     } catch (err: unknown) {
-      setError(err instanceof OrbitoApiError ? err.message : "Failed to delete conversation.");
+      setError(getFriendlyErrorMessage(err, "Không thể xóa hội thoại."));
     }
   }
 
-  async function handleSendPrompt(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!selectedConvId || !prompt.trim() || busy) return;
+  const pendingProposals =
+    activeRun?.status === "awaiting_approval"
+      ? activeRun.proposals.filter((p) => p.approval_status === "awaiting_approval")
+      : [];
+
+  async function submitPrompt() {
+    if (!selectedConvId || !prompt.trim() || busy || pendingProposals.length > 0) return;
     const textToSend = prompt.trim();
+    const optimisticId = `optimistic-${Date.now()}`;
+    const optimisticMessage: ConversationMessage = {
+      id: optimisticId,
+      conversation_id: selectedConvId,
+      role: "user",
+      content: textToSend,
+      proposal_group_id: null,
+      created_at: new Date().toISOString(),
+    };
+
     setPrompt("");
     setError(null);
     setStreamedText("");
-    setLiveStatus("Starting agent run...");
+    setLiveStatus("Đang khởi chạy Trợ lý AI...");
     setBusy(true);
+    isNearBottomRef.current = true;
+    setMessages((prev) => [...prev, optimisticMessage]);
 
     const controller = new AbortController();
     abortRef.current = controller;
 
+    let runStarted = false;
     try {
       const started = await client.startAgentRun(selectedConvId, textToSend);
+      runStarted = true;
       setActiveRun({
         run_id: started.run_id,
         conversation_id: selectedConvId,
@@ -194,16 +285,20 @@ export function AgentView({
       await client.streamAgentRunEvents(
         started.run_id,
         (evt) => {
-          if (evt.event === "tool_started") {
-            setLiveStatus(`Running tool: ${String(evt.data.tool_name ?? "")}`);
-          } else if (evt.event === "status_changed") {
-            setLiveStatus(`Status: ${String(evt.data.status ?? "")}`);
+          if (
+            evt.event === "tool_started" ||
+            evt.event === "status_changed" ||
+            evt.event === "approval_required"
+          ) {
+            setLiveStatus(getFriendlyLiveStatus(evt.event, evt.data));
           } else if (evt.event === "token_delta") {
             setStreamedText((prev) => prev + String(evt.data.delta ?? ""));
-          } else if (evt.event === "approval_required") {
-            setLiveStatus("Waiting for your approval...");
           } else if (evt.event === "run_failed") {
-            setError(String(evt.data.error ?? "Agent run failed."));
+            setError(
+              typeof evt.data.error === "string" && evt.data.error.trim()
+                ? evt.data.error
+                : "Trợ lý AI gặp sự cố khi xử lý yêu cầu.",
+            );
           }
         },
         controller.signal,
@@ -220,17 +315,39 @@ export function AgentView({
           ),
         );
       }
+      // Only show top error banner if the run itself failed (completed fallbacks are already in chat).
+      if (finalState.status === "failed" && finalState.error) {
+        setError(finalState.error);
+      }
+
       const updatedMessages = await client.listConversationMessages(selectedConvId);
       setMessages(updatedMessages);
       await onWorkspaceMutated();
     } catch (err: unknown) {
       if (!(err instanceof DOMException && err.name === "AbortError")) {
-        setError(err instanceof Error ? err.message : "Agent run failed.");
+        if (!runStarted) {
+          setMessages((prev) => prev.filter((m) => m.id !== optimisticId));
+          setPrompt(textToSend);
+        }
+        setError(getFriendlyErrorMessage(err, "Không thể gửi yêu cầu tới Trợ lý AI."));
       }
     } finally {
       abortRef.current = null;
       setBusy(false);
       setLiveStatus(null);
+      setStreamedText("");
+    }
+  }
+
+  function handleSendPromptForm(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    void submitPrompt();
+  }
+
+  function handleComposerKeyDown(event: React.KeyboardEvent<HTMLTextAreaElement>) {
+    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      void submitPrompt();
     }
   }
 
@@ -267,160 +384,241 @@ export function AgentView({
       setMessages(updatedMessages);
       await onWorkspaceMutated();
     } catch (err: unknown) {
-      setError(err instanceof OrbitoApiError ? err.message : "Failed to submit decision.");
+      setError(getFriendlyErrorMessage(err, "Không thể gửi quyết định duyệt đề xuất."));
     } finally {
       setBusy(false);
     }
   }
 
-  const pendingProposals =
-    activeRun?.status === "awaiting_approval"
-      ? activeRun.proposals.filter((p) => p.approval_status === "awaiting_approval")
-      : [];
+  const canCreateConversation =
+    scopeKind === "global" ||
+    (scopeKind === "project" && Boolean(scopeId)) ||
+    (scopeKind === "goal" && Boolean(scopeId));
+
+  const activeScopeBadge = activeConversation ? getScopeBadge(activeConversation) : null;
 
   return (
-    <div className="grid gap-4 lg:grid-cols-12">
-      {/* Left: Conversations List */}
-      <div className="space-y-4 lg:col-span-4">
+    <div className="grid h-[calc(100vh-8.5rem)] min-h-[520px] gap-4 overflow-hidden lg:grid-cols-12">
+      {/* Left: Zero-Friction Conversation Creation & List */}
+      <div className="flex min-h-0 min-w-0 flex-col gap-3 overflow-hidden lg:col-span-4">
         <form
           onSubmit={handleCreateConversation}
-          className="space-y-2 rounded-xl border border-slate-200 bg-white p-4"
+          className="shrink-0 space-y-2 rounded-xl border border-slate-200 bg-white p-3.5"
         >
-          <h3 className="flex items-center gap-1.5 text-sm font-semibold text-slate-800">
-            <MessageSquarePlus className="h-4 w-4 text-indigo-600" />
-            New Conversation
-          </h3>
-          <input
-            type="text"
-            placeholder="Conversation title..."
-            value={newTitle}
-            onChange={(e) => setNewTitle(e.target.value)}
-            className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm"
-          />
-          <div className="flex gap-2">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="flex items-center gap-1.5 text-sm font-semibold text-slate-800">
+              <MessageSquarePlus className="h-4 w-4 text-indigo-600" />
+              Hội thoại
+            </h3>
+            <span className="text-[11px] text-slate-500">Tự động đặt tên sau câu đầu</span>
+          </div>
+
+          <div className="flex flex-wrap gap-2">
             <select
-              aria-label="Conversation scope type"
+              aria-label="Phạm vi hội thoại"
               value={scopeKind}
               onChange={(e) => {
-                setScopeKind(e.target.value as "global" | "goal" | "project");
-                setScopeId("");
+                const nextKind = e.target.value as "global" | "goal" | "project";
+                setScopeKind(nextKind);
+                if (nextKind === "project") {
+                  setScopeId(projects[0]?.id ?? "");
+                } else if (nextKind === "goal") {
+                  setScopeId(goals[0]?.id ?? "");
+                } else {
+                  setScopeId("");
+                }
               }}
-              className="rounded-lg border border-slate-300 px-2 py-1.5 text-xs"
+              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-700"
             >
-              <option value="global">Global</option>
-              <option value="project">Project</option>
-              <option value="goal">Goal</option>
+              <option value="global">Toàn cục</option>
+              <option value="project">Dự án</option>
+              <option value="goal">Mục tiêu</option>
             </select>
+
             {scopeKind === "project" && (
               <select
-                aria-label="Scope project"
+                aria-label="Chọn dự án"
                 value={scopeId}
                 onChange={(e) => setScopeId(e.target.value)}
-                className="flex-1 rounded-lg border border-slate-300 px-2 py-1.5 text-xs"
+                className="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-700"
               >
-                <option value="">Select project...</option>
-                {projects.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.title}
-                  </option>
-                ))}
+                {projects.length === 0 ? (
+                  <option value="">Chưa có dự án</option>
+                ) : (
+                  projects.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.title}
+                    </option>
+                  ))
+                )}
               </select>
             )}
+
             {scopeKind === "goal" && (
               <select
-                aria-label="Scope goal"
+                aria-label="Chọn mục tiêu"
                 value={scopeId}
                 onChange={(e) => setScopeId(e.target.value)}
-                className="flex-1 rounded-lg border border-slate-300 px-2 py-1.5 text-xs"
+                className="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-700"
               >
-                <option value="">Select goal...</option>
-                {goals.map((g) => (
-                  <option key={g.id} value={g.id}>
-                    {g.title}
-                  </option>
-                ))}
+                {goals.length === 0 ? (
+                  <option value="">Chưa có mục tiêu</option>
+                ) : (
+                  goals.map((g) => (
+                    <option key={g.id} value={g.id}>
+                      {g.title}
+                    </option>
+                  ))
+                )}
               </select>
             )}
-            <button
-              type="submit"
-              disabled={!newTitle.trim()}
-              className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-40"
-            >
-              Create
-            </button>
           </div>
+
+          <button
+            type="submit"
+            disabled={!canCreateConversation}
+            className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-40"
+          >
+            <MessageSquarePlus className="h-3.5 w-3.5" />+ Hội thoại mới
+          </button>
         </form>
 
-        <div className="rounded-xl border border-slate-200 bg-white">
-          <div className="border-b border-slate-200 px-4 py-2.5 text-xs font-semibold text-slate-600">
-            Conversations ({conversations.length})
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white">
+          <div className="shrink-0 border-b border-slate-200 px-4 py-2.5 text-xs font-semibold text-slate-600">
+            Danh sách hội thoại ({conversations.length})
           </div>
           {conversations.length === 0 ? (
-            <p className="p-4 text-xs text-slate-500">Create a conversation to start.</p>
+            <p className="p-4 text-xs text-slate-500">
+              Bấm &ldquo;+ Hội thoại mới&rdquo; để bắt đầu trò chuyện cùng Orbito.
+            </p>
           ) : (
-            <ul className="divide-y divide-slate-100">
-              {conversations.map((conv) => (
-                <li
-                  key={conv.id}
-                  className={`flex items-center justify-between gap-2 px-3 py-2.5 ${
-                    conv.id === selectedConvId ? "bg-indigo-50" : "hover:bg-slate-50"
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => setSelectedConvId(conv.id)}
-                    className="min-w-0 flex-1 text-left"
+            <ul className="min-h-0 flex-1 divide-y divide-slate-100 overflow-y-auto">
+              {conversations.map((conv) => {
+                const badge = getScopeBadge(conv);
+                const pendingCount = pendingApprovalsByConv[conv.id] ?? 0;
+                const isConfirmingDelete = confirmDeleteId === conv.id;
+
+                return (
+                  <li
+                    key={conv.id}
+                    className={`px-3 py-2.5 transition-colors ${
+                      conv.id === selectedConvId ? "bg-indigo-50" : "hover:bg-slate-50"
+                    }`}
                   >
-                    <p className="truncate text-sm font-medium text-slate-900">{conv.title}</p>
-                    {conv.summary && (
-                      <p className="truncate text-xs text-slate-500">{conv.summary}</p>
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleDeleteConversation(conv.id)}
-                    aria-label={`Delete conversation ${conv.title}`}
-                    className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                </li>
-              ))}
+                    <div className="flex items-start justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onSelectConvId(conv.id);
+                          setConfirmDeleteId(null);
+                        }}
+                        className="min-w-0 flex-1 text-left"
+                      >
+                        <div className="flex items-center gap-1.5">
+                          <p className="truncate text-sm font-medium text-slate-900">
+                            {conv.title}
+                          </p>
+                          {pendingCount > 0 && (
+                            <span className="shrink-0 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+                              {pendingCount} chờ duyệt
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                          <span
+                            className={`max-w-full truncate rounded-full px-2 py-0.5 text-[10px] font-medium ${badge.className}`}
+                          >
+                            {badge.label}
+                          </span>
+                        </div>
+                        {conv.summary && (
+                          <p className="mt-1 truncate text-xs text-slate-500">{conv.summary}</p>
+                        )}
+                      </button>
+
+                      {isConfirmingDelete ? (
+                        <div className="flex shrink-0 items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteConversation(conv.id)}
+                            className="rounded bg-red-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-red-700"
+                          >
+                            Xóa
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(null)}
+                            className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
+                          >
+                            Hủy
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(conv.id)}
+                          aria-label={`Delete conversation ${conv.title}`}
+                          className="shrink-0 rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </li>
+                );
+              })}
             </ul>
           )}
         </div>
       </div>
 
-      {/* Right: Chat & Proposal Review Card */}
-      <div className="flex flex-col space-y-4 lg:col-span-8">
-        {/* Google Gemini API Status Bar (ADR-0005) */}
-        <div className="space-y-2 rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs">
+      {/* Right: Chat Timeline, Proposal Review Card & Multi-line Composer */}
+      <div className="flex min-h-0 min-w-0 flex-col gap-3 overflow-hidden lg:col-span-8">
+        {/* Compact AI Engine Status & Active Conversation Scope Header */}
+        <div className="shrink-0 space-y-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <Bot className="h-4 w-4 text-indigo-600" />
-              <span className="font-semibold text-slate-800">AI Engine (Google Gemini API):</span>
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <Bot className="h-4 w-4 shrink-0 text-indigo-600" />
+              {activeConversation ? (
+                <>
+                  <span className="max-w-[220px] truncate font-semibold text-slate-900">
+                    {activeConversation.title}
+                  </span>
+                  {activeScopeBadge && (
+                    <span
+                      className={`max-w-[200px] truncate rounded-full px-2 py-0.5 text-[11px] font-medium ${activeScopeBadge.className}`}
+                    >
+                      {activeScopeBadge.label}
+                    </span>
+                  )}
+                </>
+              ) : (
+                <span className="font-semibold text-slate-800">Trợ lý AI (Google Gemini)</span>
+              )}
+
               {llmHealth?.online ? (
-                <span className="rounded-full bg-emerald-100 px-2 py-0.5 font-medium text-emerald-800">
-                  Online • {llmHealth.configured_model}
+                <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-medium text-emerald-800">
+                  Sẵn sàng • {llmHealth.configured_model}
                 </span>
               ) : llmHealth && !llmHealth.api_key_configured ? (
-                <span className="rounded-full bg-amber-100 px-2 py-0.5 font-medium text-amber-800">
-                  API Key Not Configured
+                <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-800">
+                  Chưa nhập khóa API
                 </span>
               ) : (
-                <span className="rounded-full bg-amber-100 px-2 py-0.5 font-medium text-amber-800">
-                  Offline / Unavailable (manual workspace still active)
+                <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-800">
+                  Tạm ngoại tuyến (công việc vẫn dùng bình thường)
                 </span>
               )}
             </div>
-            <div className="flex items-center gap-2">
+
+            <div className="flex shrink-0 items-center gap-2">
               {llmHealth && !llmHealth.api_key_configured && (
                 <button
                   type="button"
                   onClick={onOpenPreferences}
                   className="rounded-md bg-indigo-50 px-2.5 py-1 font-medium text-indigo-700 hover:bg-indigo-100"
                 >
-                  Configure API Key
+                  Cấu hình khóa API
                 </button>
               )}
               <button
@@ -430,97 +628,124 @@ export function AgentView({
                 className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
               >
                 <RefreshCw className={`h-3 w-3 ${testingLlm ? "animate-spin" : ""}`} />
-                {testingLlm ? "Testing..." : "Test Connection"}
+                {testingLlm ? "Đang kiểm tra..." : "Kiểm tra kết nối"}
               </button>
             </div>
           </div>
+
           {llmHealth && !llmHealth.online && llmHealth.error && (
-            <p className="text-amber-800">{llmHealth.error}</p>
+            <p className="break-words text-amber-800">{llmHealth.error}</p>
           )}
           <p className="text-[11px] text-slate-500">
-            Privacy notice: Running the AI Agent sends relevant conversation, task context, and
-            active memories to Google Gemini API using your BYOK key. Local SQLite manual workspace
-            remains 100% offline.
+            Lưu ý quyền riêng tư: Khi trò chuyện, Orbito gửi ngữ cảnh công việc và ghi nhớ liên
+            quan tới Google Gemini bằng khóa API của bạn. Dữ liệu SQLite nội bộ vẫn hoạt động ngoại
+            tuyến 100%.
           </p>
         </div>
 
         {error && (
-          <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
-            {error}
+          <div
+            role="alert"
+            className="flex shrink-0 items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700"
+          >
+            <span className="min-w-0 flex-1 break-words">{error}</span>
+            <button
+              type="button"
+              onClick={() => setError(null)}
+              className="shrink-0 text-xs font-semibold underline"
+            >
+              Đóng
+            </button>
           </div>
         )}
 
         {activeConversation?.summary && (
-          <div className="rounded-xl border border-indigo-100 bg-indigo-50/50 px-4 py-2.5 text-xs text-indigo-900">
-            <span className="font-semibold">Cross-Thread Summary: </span>
-            {activeConversation.summary}
+          <div className="shrink-0 rounded-xl border border-indigo-100 bg-indigo-50/50 px-3.5 py-2 text-xs text-indigo-900">
+            <span className="font-semibold">Tóm tắt hội thoại: </span>
+            <span className="break-words">{activeConversation.summary}</span>
           </div>
         )}
 
-        {/* Messages Timeline */}
-        <div className="min-h-[260px] flex-1 space-y-3 rounded-xl border border-slate-200 bg-white p-4">
+        {/* Messages Timeline (Independent Scroll + Overflow Protection + Markdown) */}
+        <div
+          ref={messagesContainerRef}
+          onScroll={handleMessagesScroll}
+          className="min-h-0 flex-1 space-y-3 overflow-x-hidden overflow-y-auto rounded-xl border border-slate-200 bg-white p-4"
+        >
           {!activeConversation ? (
-            <p className="text-sm text-slate-500">Select or create a conversation on the left.</p>
-          ) : messages.length === 0 && !streamedText ? (
             <p className="text-sm text-slate-500">
-              Ask Orbito to break down a project, schedule tasks, or check blockers.
+              Chọn một hội thoại ở cột trái hoặc bấm &ldquo;+ Hội thoại mới&rdquo; để bắt đầu.
+            </p>
+          ) : messages.length === 0 && !streamedText && !liveStatus ? (
+            <p className="text-sm text-slate-500">
+              Hãy nhờ Orbito chia nhỏ dự án, lên lịch công việc theo ngày, hoặc kiểm tra các đầu
+              việc đang bị chặn.
             </p>
           ) : (
             messages.map((msg) => (
               <div
                 key={msg.id}
-                className={`rounded-lg px-3.5 py-2.5 text-sm whitespace-pre-wrap ${
+                className={`min-w-0 max-w-full overflow-x-hidden rounded-lg px-3.5 py-2.5 text-sm break-words [overflow-wrap:anywhere] ${
                   msg.role === "user"
                     ? "ml-8 bg-indigo-600 text-white"
                     : "mr-8 border border-slate-200 bg-slate-50 text-slate-900"
                 }`}
               >
-                <p className="mb-1 text-[11px] font-semibold uppercase opacity-70">{msg.role}</p>
-                {msg.content}
+                <p className="mb-1 text-[11px] font-semibold uppercase opacity-75">
+                  {msg.role === "user" ? "Bạn" : "Orbito"}
+                </p>
+                <MarkdownMessage
+                  content={msg.content}
+                  tone={msg.role === "user" ? "user" : "assistant"}
+                />
               </div>
             ))
           )}
 
-          {liveStatus && (
-            <div className="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs text-indigo-800">
-              {liveStatus}
-              {streamedText && <p className="mt-1 text-slate-800">{streamedText}</p>}
+          {(liveStatus || streamedText) && (
+            <div className="mr-8 min-w-0 max-w-full overflow-x-hidden rounded-lg border border-indigo-200 bg-indigo-50/70 px-3.5 py-2.5 text-sm text-slate-900 break-words [overflow-wrap:anywhere]">
+              {liveStatus && (
+                <p className="mb-1.5 text-xs font-medium text-indigo-800">{liveStatus}</p>
+              )}
+              {streamedText && <MarkdownMessage content={streamedText} tone="assistant" />}
             </div>
           )}
+
+          <div ref={messagesEndRef} />
         </div>
 
-        {/* Proposal Review Card (G-A: Toggle Checklist + Approve Selected / All / Reject) */}
+        {/* Proposal Review Card (G-A: Toggle Checklist + Friendly Vietnamese Labels) */}
         {pendingProposals.length > 0 && (
           <section
             aria-label="Proposal Review Card"
-            className="rounded-xl border border-amber-300 bg-amber-50/50 p-4 shadow-xs"
+            className="flex max-h-72 shrink-0 flex-col overflow-hidden rounded-xl border border-amber-300 bg-amber-50/60 p-3.5 shadow-xs"
           >
-            <div className="mb-3 flex items-center gap-2">
-              <ShieldAlert className="h-5 w-5 text-amber-700" />
-              <div>
+            <div className="mb-2.5 flex shrink-0 items-center gap-2">
+              <ShieldAlert className="h-5 w-5 shrink-0 text-amber-700" />
+              <div className="min-w-0">
                 <h3 className="text-sm font-semibold text-slate-900">
-                  Approval Required ({pendingProposals.length} proposed action
-                  {pendingProposals.length > 1 ? "s" : ""})
+                  Cần bạn xác nhận ({pendingProposals.length} đề xuất)
                 </h3>
                 <p className="text-xs text-slate-600">
-                  Review and toggle individual actions before Orbito mutates your local SQLite data.
+                  Chọn hoặc bỏ chọn từng mục trước khi Orbito cập nhật vào dữ liệu của bạn.
                 </p>
               </div>
             </div>
 
-            <ul className="mb-4 space-y-2">
+            <ul className="mb-3 min-h-0 flex-1 space-y-2 overflow-y-auto pr-1">
               {pendingProposals.map((item) => {
                 const checked = selectedProposalIds.has(item.id);
+                const details = formatProposalDetails(item.request_payload_json);
                 return (
                   <li
                     key={item.id}
-                    className="flex items-start gap-2.5 rounded-lg border border-amber-200 bg-white p-3"
+                    className="flex items-start gap-2.5 rounded-lg border border-amber-200 bg-white p-2.5"
                   >
                     <button
                       type="button"
                       onClick={() => toggleProposal(item.id)}
                       aria-label={`Toggle proposal ${item.target_title ?? item.tool_name}`}
-                      className="mt-0.5 text-indigo-600"
+                      className="mt-0.5 shrink-0 text-indigo-600"
                     >
                       {checked ? (
                         <CheckSquare className="h-4 w-4" />
@@ -530,26 +755,46 @@ export function AgentView({
                     </button>
                     <div className="min-w-0 flex-1 text-xs">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono font-semibold text-slate-800">
-                          {item.tool_name}
+                        <span className="rounded bg-indigo-50 px-1.5 py-0.5 font-semibold text-indigo-800">
+                          {getFriendlyToolLabel(item.tool_name)}
                         </span>
-                        <span className="rounded bg-amber-100 px-1.5 py-0.5 font-medium text-amber-800">
-                          {item.risk_level}
+                        <span
+                          className={`rounded px-1.5 py-0.5 font-medium ${
+                            item.risk_level === "tier2"
+                              ? "bg-amber-100 text-amber-800"
+                              : "bg-slate-100 text-slate-700"
+                          }`}
+                        >
+                          {getFriendlyRiskLabel(item.risk_level)}
                         </span>
-                        <span className="font-medium text-slate-900">
-                          {item.target_title ?? item.target_entity_type}
+                        <span className="min-w-0 break-words font-medium text-slate-900">
+                          {item.target_title ?? getFriendlyToolLabel(item.tool_name)}
                         </span>
                       </div>
-                      <pre className="mt-1 overflow-x-auto rounded bg-slate-50 p-1.5 font-mono text-[11px] text-slate-600">
-                        {item.request_payload_json}
-                      </pre>
+                      {details.length > 0 && (
+                        <ul className="mt-1 space-y-0.5 text-[11px] text-slate-600">
+                          {details.map((line, idx) => (
+                            <li key={idx} className="break-words [overflow-wrap:anywhere]">
+                              • {line}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                      <details className="mt-1">
+                        <summary className="cursor-pointer text-[11px] text-slate-500 hover:text-slate-700">
+                          Xem chi tiết dữ liệu
+                        </summary>
+                        <pre className="mt-1 max-w-full overflow-x-auto rounded bg-slate-50 p-1.5 font-mono text-[11px] whitespace-pre-wrap break-all text-slate-600">
+                          {item.request_payload_json}
+                        </pre>
+                      </details>
                     </div>
                   </li>
                 );
               })}
             </ul>
 
-            <div className="flex flex-wrap justify-end gap-2">
+            <div className="flex shrink-0 flex-wrap justify-end gap-2">
               <button
                 type="button"
                 disabled={busy}
@@ -557,7 +802,7 @@ export function AgentView({
                 className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-100 disabled:opacity-40"
               >
                 <X className="h-3.5 w-3.5" />
-                Reject All
+                Từ chối tất cả
               </button>
               <button
                 type="button"
@@ -566,7 +811,7 @@ export function AgentView({
                 className="inline-flex items-center gap-1 rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-1.5 text-xs font-medium text-indigo-700 hover:bg-indigo-100 disabled:opacity-40"
               >
                 <Check className="h-3.5 w-3.5" />
-                Approve Selected ({selectedProposalIds.size})
+                Duyệt mục đã chọn ({selectedProposalIds.size})
               </button>
               <button
                 type="button"
@@ -575,48 +820,58 @@ export function AgentView({
                 className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-40"
               >
                 <Check className="h-3.5 w-3.5" />
-                Approve All
+                Duyệt tất cả
               </button>
             </div>
           </section>
         )}
 
-        {/* Prompt Bar */}
+        {/* Multi-line Auto-Growing Prompt Composer */}
         <form
-          onSubmit={handleSendPrompt}
-          className="flex gap-2 rounded-xl border border-slate-200 bg-white p-3"
+          onSubmit={handleSendPromptForm}
+          className="shrink-0 space-y-1.5 rounded-xl border border-slate-200 bg-white p-3"
         >
-          <input
-            type="text"
-            disabled={!activeConversation || busy}
-            placeholder={
-              activeConversation
-                ? "Ask Orbito to plan milestones, schedule tasks, or review blockers..."
-                : "Create or select a conversation first..."
-            }
-            value={prompt}
-            onChange={(e) => setPrompt(e.target.value)}
-            className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:bg-slate-100"
-          />
-          {busy ? (
-            <button
-              type="button"
-              onClick={() => void handleCancelRun()}
-              className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700"
-            >
-              <StopCircle className="h-4 w-4" />
-              Stop
-            </button>
-          ) : (
-            <button
-              type="submit"
-              disabled={!activeConversation || !prompt.trim()}
-              className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-40"
-            >
-              <Send className="h-4 w-4" />
-              Send
-            </button>
+          {pendingProposals.length > 0 && (
+            <p className="text-xs font-medium text-amber-800">
+              Hãy duyệt hoặc từ chối {pendingProposals.length} đề xuất đang chờ ở trên trước khi
+              gửi yêu cầu tiếp theo.
+            </p>
           )}
+          <div className="flex items-end gap-2">
+            <textarea
+              ref={composerRef}
+              rows={1}
+              disabled={!activeConversation || busy || pendingProposals.length > 0}
+              placeholder={
+                activeConversation
+                  ? "Nhập yêu cầu cho Orbito... (Enter để gửi, Shift+Enter để xuống dòng)"
+                  : "Hãy chọn hoặc tạo một hội thoại trước..."
+              }
+              value={prompt}
+              onChange={(e) => setPrompt(e.target.value)}
+              onKeyDown={handleComposerKeyDown}
+              className="max-h-36 min-h-[38px] min-w-0 flex-1 resize-none overflow-y-auto rounded-lg border border-slate-300 px-3 py-2 text-sm leading-5 disabled:bg-slate-100"
+            />
+            {busy ? (
+              <button
+                type="button"
+                onClick={() => void handleCancelRun()}
+                className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700"
+              >
+                <StopCircle className="h-4 w-4" />
+                Dừng
+              </button>
+            ) : (
+              <button
+                type="submit"
+                disabled={!activeConversation || !prompt.trim() || pendingProposals.length > 0}
+                className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-40"
+              >
+                <Send className="h-4 w-4" />
+                Gửi
+              </button>
+            )}
+          </div>
         </form>
       </div>
     </div>

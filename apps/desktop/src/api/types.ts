@@ -277,7 +277,7 @@ export interface Conversation {
 }
 
 export interface ConversationCreate {
-  title: string;
+  title?: string;
   goal_id?: string | null;
   project_id?: string | null;
 }

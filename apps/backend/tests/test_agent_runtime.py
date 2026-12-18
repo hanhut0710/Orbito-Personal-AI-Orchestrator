@@ -17,7 +17,11 @@ from alembic.config import Config
 from fastapi.testclient import TestClient
 
 from orbito.main import create_app
-from orbito.modules.agent.llm_client import GeminiHttpClient, LLMUnavailableError
+from orbito.modules.agent.llm_client import (
+    GeminiHttpClient,
+    JsonStringFieldExtractor,
+    LLMUnavailableError,
+)
 from orbito.modules.agent.schemas import LLMHealthResponse
 from orbito.shared.config import Settings
 from orbito.shared.secrets import InMemorySecretStore
@@ -203,11 +207,11 @@ def test_agent_interrupt_toggle_approve_execute_and_undo_proposal_group(
         assert all(p["risk_level"] == "tier2" for p in paused["proposals"])
         assert (tmp_path / "agent_checkpoints.db").is_file()
 
-        # Verify current_date (YYYY-MM-DD) & timezone were injected into context JSON
+        # Verify current_date (YYYY-MM-DD) & timezone were injected in compact JSON
         assert len(fake.captured_calls) == 1
         user_prompt = fake.captured_calls[0]["user_prompt"]
-        assert '"timezone": "Asia/Ho_Chi_Minh"' in user_prompt
-        assert re.search(r'"current_date": "\d{4}-\d{2}-\d{2}"', user_prompt) is not None
+        assert '"timezone":"Asia/Ho_Chi_Minh"' in user_prompt
+        assert re.search(r'"current_date":"\d{4}-\d{2}-\d{2}"', user_prompt) is not None
 
         # Verify raw API key is NEVER persisted in orbito.db or agent_checkpoints.db
         key_bytes = TEST_GEMINI_KEY.encode("utf-8")
@@ -338,7 +342,8 @@ def test_agent_graceful_fallback_when_unconfigured_or_offline(
             json={"prompt": "Hello offline"},
         ).json()["run_id"]
         final = _wait_for_run_status(client, run_id, {"completed"})
-        assert "unavailable" in (final["assistant_message"] or "").lower()
+        assistant_msg = (final["assistant_message"] or "").lower()
+        assert "không khả dụng" in assistant_msg or "unavailable" in assistant_msg
 
         # Manual CRUD remains 100% functional while Gemini API is unconfigured/offline
         created = client.post("/api/v1/tasks", json={"title": "Manual offline task"})
@@ -427,7 +432,10 @@ def test_gemini_http_client_header_auth_json_mode_and_error_scrubbing() -> None:
 
         return httpx.Response(404, json={"error": {"message": "Model not found"}})
 
-    client = GeminiHttpClient(transport=httpx.MockTransport(handler))
+    client = GeminiHttpClient(
+        retry_delays=(0.0, 0.0),
+        transport=httpx.MockTransport(handler),
+    )
     base_url = "https://generativelanguage.googleapis.com/v1beta"
 
     # 1. Missing API key returns immediately without making an outbound HTTP call
@@ -508,3 +516,225 @@ def test_gemini_http_client_header_auth_json_mode_and_error_scrubbing() -> None:
         )
     assert auth_exc.value.code == "llm_auth_error"
     assert secret_key not in auth_exc.value.message
+
+
+def test_json_string_field_extractor_handles_escapes_unicode_and_split_chunks() -> None:
+    extractor = JsonStringFieldExtractor("assistant_message")
+    payload_text = (
+        '{"proposals":[{"tool_name":"create_task","arguments":{"assistant_message":"ignored"}}],'
+        '"assistant_message":"Xin ch\\u00e0o! \\"K\\u1ebf ho\\u1ea1ch\\"'
+        '\\n- D\\u00f2ng 2 \\uD83D\\uDE80",'
+        '"summary_update":"done"}'
+    )
+    # Feed 1 character at a time to stress-test every boundary & escape split.
+    chunks = [extractor.feed(ch) for ch in payload_text]
+    assert "".join(chunks) == 'Xin chào! "Kế hoạch"\n- Dòng 2 🚀'
+    assert extractor.done is True
+
+
+def test_gemini_http_client_429_retry_and_sse_streaming() -> None:
+    secret_key = "AIzaSyStreamRetrySecret9999"
+    attempts = {"chat": 0, "stream": 0}
+    status_events: list[dict[str, Any]] = []
+    streamed_deltas: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers.get("x-goog-api-key") == secret_key
+        assert "key=" not in str(request.url)
+
+        if request.url.path.endswith(":generateContent"):
+            attempts["chat"] += 1
+            if attempts["chat"] == 1:
+                return httpx.Response(
+                    429,
+                    headers={"Retry-After": "0.01"},
+                    json={"error": {"message": f"Rate limit {secret_key}"}},
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "candidates": [
+                        {
+                            "content": {
+                                "parts": [
+                                    {
+                                        "text": json.dumps(
+                                            {"assistant_message": "Recovered", "proposals": []}
+                                        )
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                },
+            )
+
+        if request.url.path.endswith(":streamGenerateContent"):
+            assert request.url.params.get("alt") == "sse"
+            attempts["stream"] += 1
+            if attempts["stream"] == 1:
+                return httpx.Response(
+                    429,
+                    json={"error": {"message": f"Too many requests {secret_key}"}},
+                )
+            sse_frames = [
+                {
+                    "candidates": [
+                        {
+                            "content": {
+                                "parts": [
+                                    {"thought": True, "text": "hidden thinking"},
+                                    {"text": '{"assistant_message":"Chào bạn, '},
+                                ]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "candidates": [
+                        {
+                            "content": {
+                                "parts": [
+                                    {"text": 'mình đã chuẩn bị kế hoạch!","proposals":[]}'},
+                                ]
+                            }
+                        }
+                    ]
+                },
+            ]
+            sse_body = "".join(
+                f"data: {json.dumps(frame, ensure_ascii=False)}\n\n" for frame in sse_frames
+            )
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "text/event-stream"},
+                content=sse_body.encode("utf-8"),
+            )
+
+        return httpx.Response(404)
+
+    client = GeminiHttpClient(
+        retry_delays=(0.01, 0.01),
+        transport=httpx.MockTransport(handler),
+    )
+    base_url = "https://generativelanguage.googleapis.com/v1beta"
+
+    # 1. Non-streaming 429 -> 200 auto-retry succeeds and emits status
+    recovered = asyncio.run(
+        client.chat_json(
+            base_url=base_url,
+            model="gemini-3.5-flash-lite",
+            api_key=secret_key,
+            system_prompt="Return JSON",
+            user_prompt="Retry test",
+            on_status=status_events.append,
+        )
+    )
+    assert attempts["chat"] == 2
+    assert json.loads(recovered)["assistant_message"] == "Recovered"
+    assert status_events[0]["stage"] == "rate_limit_backoff"
+    assert status_events[0]["attempt"] == 1
+
+    # 2. Streaming 429 -> 200 filters thought parts and streams assistant_message deltas live
+    stream_statuses: list[dict[str, Any]] = []
+    raw_stream = asyncio.run(
+        client.chat_json_stream(
+            base_url=base_url,
+            model="gemini-3.5-flash-lite",
+            api_key=secret_key,
+            system_prompt="Return JSON",
+            user_prompt="Stream test",
+            on_text_delta=streamed_deltas.append,
+            on_status=stream_statuses.append,
+        )
+    )
+    assert attempts["stream"] == 2
+    assert len(stream_statuses) == 1
+    assert stream_statuses[0]["status"] == "retrying"
+    assert "".join(streamed_deltas) == "Chào bạn, mình đã chuẩn bị kế hoạch!"
+    assert "hidden thinking" not in raw_stream
+    assert json.loads(raw_stream)["assistant_message"] == "Chào bạn, mình đã chuẩn bị kế hoạch!"
+
+
+def test_agent_core_memory_injection_auto_title_and_vietnamese_notes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = FakeLLMClient(
+        responses=[
+            {
+                "assistant_message": "Mình đề xuất tạo công việc ôn tập.",
+                "proposals": [
+                    {
+                        "tool_name": "create_task",
+                        "arguments": {"title": "Ôn tập Chương 1"},
+                    }
+                ],
+                "conversation_title": "Lập lịch ôn tập cuối tuần",
+                "summary_update": "Đã tạo lịch ôn tập Chương 1.",
+            },
+            {
+                "assistant_message": "Đã ghi nhận yêu cầu.",
+                "proposals": [],
+                "conversation_title": None,
+            },
+        ]
+    )
+
+    for client in _make_agent_client(tmp_path, monkeypatch, fake):
+        # Create an active constraint memory that uses different wording than the user's prompt
+        client.post(
+            "/api/v1/memories",
+            json={
+                "content": "Tuyệt đối không xếp việc nặng sau 21h để ngủ sớm",
+                "memory_type": "constraint",
+            },
+        )
+        # Create a pending_review memory that MUST NOT be injected
+        client.post(
+            "/api/v1/memories/proposals",
+            json={
+                "content": "Ghi nhớ nháp chưa được duyệt",
+                "memory_type": "preference",
+            },
+        )
+
+        # 1. Conversation created with omitted title -> defaults to "Hội thoại mới"
+        conv = client.post("/api/v1/conversations", json={}).json()
+        assert conv["title"] == "Hội thoại mới"
+        conv_id = conv["id"]
+
+        run1 = client.post(
+            f"/api/v1/conversations/{conv_id}/runs",
+            json={"prompt": "Giúp mình sắp xếp buổi học cuối tuần"},
+        ).json()["run_id"]
+        _wait_for_run_status(client, run1, {"awaiting_approval"})
+
+        # Verify active constraint memory was injected despite synonym prompt; pending excluded
+        sent_prompt = fake.captured_calls[0]["user_prompt"]
+        assert "Tuyệt đối không xếp việc nặng sau 21h" in sent_prompt
+        assert "Ghi nhớ nháp chưa được duyệt" not in sent_prompt
+
+        resumed = client.post(
+            f"/api/v1/agent/runs/{run1}/decision",
+            json={"decision": "approve_all"},
+        )
+        assert resumed.status_code == 200
+        assistant_text = resumed.json()["assistant_message"]
+        assert "Kết quả thực hiện:" in assistant_text
+        assert "Đã hoàn tất: Tạo công việc (Ôn tập Chương 1)" in assistant_text
+        assert "Executed create_task" not in assistant_text
+
+        # Auto-title updated the placeholder title to LLM-provided conversation_title
+        conv_after = client.get(f"/api/v1/conversations/{conv_id}").json()
+        assert conv_after["title"] == "Lập lịch ôn tập cuối tuần"
+
+        # 2. Fallback auto-title from prompt when LLM leaves conversation_title = None
+        conv2_id = client.post("/api/v1/conversations", json={}).json()["id"]
+        run2 = client.post(
+            f"/api/v1/conversations/{conv2_id}/runs",
+            json={"prompt": "Tổng hợp tiến độ các mục tiêu tháng này"},
+        ).json()["run_id"]
+        _wait_for_run_status(client, run2, {"completed"})
+        conv2_after = client.get(f"/api/v1/conversations/{conv2_id}").json()
+        assert conv2_after["title"] == "Tổng hợp tiến độ các mục tiêu tháng này"

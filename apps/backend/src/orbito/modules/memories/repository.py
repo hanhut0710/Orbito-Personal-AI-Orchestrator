@@ -11,14 +11,32 @@ from orbito.modules.memories.models import Memory
 
 # Unicode word tokens safe for FTS5 quoted phrase matching.
 _TOKEN_RE = re.compile(r"\w+", re.UNICODE)
+_MAX_FTS_TOKENS = 24
 
 
-def build_fts5_match_query(raw_query: str) -> str | None:
-    """Convert arbitrary user/agent search text into a safe FTS5 MATCH expression."""
-    tokens = _TOKEN_RE.findall(raw_query)
-    if not tokens:
+def build_fts5_match_query(raw_query: str, *, match_all: bool = False) -> str | None:
+    """Convert arbitrary user/agent search text into a safe FTS5 MATCH expression.
+
+    Defaults to `OR` matching ranked by `bm25(memories_fts)` so natural multi-word
+    prompts still recall relevant memories even when only a subset of tokens overlaps.
+    """
+    raw_tokens = _TOKEN_RE.findall(raw_query)
+    if not raw_tokens:
         return None
-    return " ".join(f'"{token}"' for token in tokens)
+
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for token in raw_tokens:
+        key = token.casefold()
+        if key not in seen:
+            seen.add(key)
+            deduped.append(token)
+
+    # Drop single-character noise when longer meaningful tokens exist.
+    meaningful = [token for token in deduped if len(token) >= 2]
+    selected = (meaningful or deduped)[:_MAX_FTS_TOKENS]
+    joiner = " AND " if match_all else " OR "
+    return joiner.join(f'"{token}"' for token in selected)
 
 
 class MemoriesRepository:
@@ -59,6 +77,29 @@ class MemoriesRepository:
         if not include_archived:
             stmt = stmt.where(Memory.archived_at.is_(None))
         stmt = stmt.order_by(desc(Memory.updated_at), desc(Memory.id)).limit(limit).offset(offset)
+        return list(self._session.scalars(stmt).all())
+
+    def list_core_active_memories(
+        self,
+        *,
+        project_id: str | None = None,
+        include_global: bool = True,
+        limit: int = 5,
+    ) -> list[Memory]:
+        """Return recent active preference/constraint memories in scope for guaranteed recall."""
+        stmt = select(Memory).where(
+            Memory.status == "active",
+            Memory.archived_at.is_(None),
+            Memory.memory_type.in_(("preference", "constraint")),
+        )
+        if project_id is not None:
+            if include_global:
+                stmt = stmt.where(
+                    or_(Memory.project_id == project_id, Memory.project_id.is_(None))
+                )
+            else:
+                stmt = stmt.where(Memory.project_id == project_id)
+        stmt = stmt.order_by(desc(Memory.updated_at), desc(Memory.id)).limit(limit)
         return list(self._session.scalars(stmt).all())
 
     def search_active_memories_fts(

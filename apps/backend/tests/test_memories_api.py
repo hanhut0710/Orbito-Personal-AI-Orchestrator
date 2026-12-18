@@ -71,13 +71,15 @@ def test_memory_hitl_approval_and_fts5_scope_filtering(api_client: TestClient) -
     ).json()
     assert [r["id"] for r in p1_only] == [prop_id]
 
-    # Search with punctuation/FTS operators does not break SQLite FTS5
+    # Search with punctuation/FTS operators does not break SQLite FTS5 and ranks best match first
     punct_search = api_client.get(
         "/api/v1/memories/search",
         params={"q": "FastAPI: (FTS5) - *monolith*!"},
     )
     assert punct_search.status_code == 200
-    assert [r["id"] for r in punct_search.json()] == [prop_id]
+    punct_ids = [r["id"] for r in punct_search.json()]
+    assert punct_ids[0] == prop_id
+    assert rejected_prop not in punct_ids
 
     # Updating memory content refreshes FTS5 index; archiving hides it from active search
     api_client.patch(
@@ -90,3 +92,40 @@ def test_memory_hitl_approval_and_fts5_scope_filtering(api_client: TestClient) -
     api_client.post(f"/api/v1/memories/{p2_mem}/archive")
     after_archive = api_client.get("/api/v1/memories/search", params={"q": "Rust"}).json()
     assert after_archive == []
+
+
+def test_fts5_or_matching_long_vietnamese_prompt_and_hitl_filtering(
+    api_client: TestClient,
+) -> None:
+    """Long Vietnamese prompts match active memories via OR + BM25; HITL drafts stay excluded."""
+    active_mem = api_client.post(
+        "/api/v1/memories",
+        json={
+            "content": "Tôi không làm việc sau 21h tối để giữ sức khỏe và ngủ sớm",
+            "memory_type": "constraint",
+        },
+    ).json()["id"]
+    pending_mem = api_client.post(
+        "/api/v1/memories/proposals",
+        json={
+            "content": "Không xếp lịch học tiếng Anh vào buổi tối muộn",
+            "memory_type": "preference",
+        },
+    ).json()["id"]
+    rejected_mem = api_client.post(
+        "/api/v1/memories/proposals",
+        json={
+            "content": "Ưu tiên làm việc buổi tối sau 21h mỗi ngày",
+            "memory_type": "preference",
+        },
+    ).json()["id"]
+    assert api_client.post(f"/api/v1/memories/{rejected_mem}/reject").status_code == 200
+
+    long_prompt = (
+        "Hãy giúp tôi sắp xếp lịch ôn tập thi cuối kỳ trong tuần này vào buổi tối nhé"
+    )
+    hits = api_client.get("/api/v1/memories/search", params={"q": long_prompt}).json()
+    hit_ids = [item["id"] for item in hits]
+    assert active_mem in hit_ids
+    assert pending_mem not in hit_ids
+    assert rejected_mem not in hit_ids

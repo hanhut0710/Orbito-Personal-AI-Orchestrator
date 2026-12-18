@@ -68,6 +68,7 @@ class AgentPlanOutput(BaseModel):
     assistant_message: str = Field(min_length=1)
     proposals: list[ProposedActionSpec] = Field(default_factory=list)
     summary_update: str | None = None
+    conversation_title: str | None = None
 
 
 class AgentRunStateResponse(BaseModel):

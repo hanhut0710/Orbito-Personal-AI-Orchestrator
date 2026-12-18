@@ -76,6 +76,21 @@ class MemoriesService:
         )
         return [MemoryResponse.model_validate(r) for r in rows]
 
+    def list_core_active_memories(
+        self,
+        *,
+        project_id: str | None = None,
+        include_global: bool = True,
+        limit: int = 5,
+    ) -> list[MemoryResponse]:
+        """Return top active preference and constraint memories in scope."""
+        rows = self._repo.list_core_active_memories(
+            project_id=project_id,
+            include_global=include_global,
+            limit=limit,
+        )
+        return [MemoryResponse.model_validate(r) for r in rows]
+
     def search_active_memories(
         self,
         *,

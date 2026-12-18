@@ -7,6 +7,8 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 MessageRole = Literal["user", "assistant", "system"]
+DEFAULT_CONVERSATION_TITLE = "Hội thoại mới"
+PLACEHOLDER_CONVERSATION_TITLES = frozenset({DEFAULT_CONVERSATION_TITLE, "New Conversation"})
 
 
 def _clean_non_empty(value: str, field_label: str) -> str:
@@ -17,13 +19,17 @@ def _clean_non_empty(value: str, field_label: str) -> str:
 
 
 class ConversationCreate(BaseModel):
-    title: str = Field(min_length=1, max_length=300)
+    title: str = Field(default=DEFAULT_CONVERSATION_TITLE, min_length=1, max_length=300)
     goal_id: str | None = None
     project_id: str | None = None
 
-    @field_validator("title")
+    @field_validator("title", mode="before")
     @classmethod
-    def _validate_title(cls, value: str) -> str:
+    def _validate_title(cls, value: object) -> str:
+        if value is None:
+            return DEFAULT_CONVERSATION_TITLE
+        if not isinstance(value, str):
+            raise ValueError("Title must be a string.")
         return _clean_non_empty(value, "Title")
 
     @model_validator(mode="after")

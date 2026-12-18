@@ -7,11 +7,13 @@ import type {
   Conversation,
   LlmHealth,
   Memory,
+  Project,
   Task,
   UserActionLog,
   UserPreferences,
 } from "./api/types";
 import { App } from "./App";
+import { MarkdownMessage } from "./components/MarkdownMessage";
 
 const TODAY = "2026-12-13";
 
@@ -269,14 +271,14 @@ describe("Orbito App Workspace", () => {
       expect(approveSpy).toHaveBeenCalledWith("m-1");
     });
 
-    // Switch to Audit & Undo tab: reversible update shows Undo, hard delete shows Irreversible
+    // Switch to Audit & Undo tab: reversible update shows Hoàn tác, hard delete shows Không thể hoàn tác
     fireEvent.click(screen.getByRole("button", { name: /Audit & Undo/i }));
     expect(await screen.findByText("Deleted Task")).toBeInTheDocument();
-    expect(screen.getByText("Irreversible")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Undo" })).toBeInTheDocument();
+    expect(screen.getByText("Không thể hoàn tác")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Hoàn tác" })).toBeInTheDocument();
   });
 
-  it("restores pending Proposal Review Card (G-A), toggles item, and supports Agent Group Undo", async () => {
+  it("jumps from global pending approval banner, toggles proposal, and supports grouped Agent Undo", async () => {
     const client = createStubClient();
     const decisionSpy = vi.spyOn(client, "submitAgentDecision").mockResolvedValue({
       run_id: "run-1",
@@ -296,26 +298,164 @@ describe("Orbito App Workspace", () => {
     render(<App injectedClient={client} todayOverride={TODAY} />);
     await screen.findByText("Review Phase 3 UI");
 
-    // Open AI Agent tab -> Proposal Review Card is automatically restored from persisted run
-    fireEvent.click(screen.getByRole("button", { name: /AI Agent/i }));
+    // Global pending approval banner appears on app load (UX-05)
+    expect(
+      screen.getByText(/Bạn có 2 đề xuất từ Trợ lý AI đang chờ duyệt/i),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Xem & duyệt ngay/i }));
+
+    // Opens AI Agent tab with pending badge and restored Proposal Review Card
     expect(await screen.findByText("Keep This Task")).toBeInTheDocument();
     expect(screen.getByText("Skip This Task")).toBeInTheDocument();
+    expect(screen.getByText("2 chờ duyệt")).toBeInTheDocument();
+    expect(screen.getAllByText("Thay đổi quan trọng").length).toBeGreaterThan(0);
 
-    // Deselect "Skip This Task" and click Approve Selected (1)
+    // Deselect "Skip This Task" and click Duyệt mục đã chọn (1)
     fireEvent.click(screen.getByRole("button", { name: "Toggle proposal Skip This Task" }));
-    fireEvent.click(screen.getByRole("button", { name: "Approve Selected (1)" }));
+    fireEvent.click(screen.getByRole("button", { name: "Duyệt mục đã chọn (1)" }));
     await waitFor(() => {
       expect(decisionSpy).toHaveBeenCalledWith("run-1", "approve_selected", ["alog-1"]);
     });
 
-    // Switch to Audit & Undo -> Agent Action Logs -> Undo Group
+    // Switch to Audit & Undo -> Thao tác của Trợ lý AI -> grouped card with Hoàn tác cả nhóm
     fireEvent.click(screen.getByRole("button", { name: /Audit & Undo/i }));
-    fireEvent.click(screen.getByRole("button", { name: /Agent Action Logs/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Thao tác của Trợ lý AI/i }));
     expect(await screen.findByText("Agent Executed Task")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Undo Group" }));
+    expect(screen.getByText("Thay đổi nhẹ")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Hoàn tác cả nhóm" }));
     await waitFor(() => {
       expect(undoGroupSpy).toHaveBeenCalledWith("grp-done-123");
     });
+  });
+
+  it("supports zero-friction conversation creation, delete confirmation, and optimistic send", async () => {
+    const client = createStubClient();
+    const sampleProject: Project = {
+      id: "proj-1",
+      goal_id: null,
+      title: "Orbito Phase 5",
+      description: null,
+      status: "active",
+      priority: "high",
+      version: 1,
+      archived_at: null,
+      created_at: "2026-12-13T01:00:00Z",
+      updated_at: "2026-12-13T01:00:00Z",
+    };
+    const newConv: Conversation = {
+      id: "conv-new",
+      goal_id: null,
+      project_id: "proj-1",
+      title: "Hội thoại mới",
+      summary: null,
+      summary_updated_at: null,
+      archived_at: null,
+      created_at: "2026-12-13T03:00:00Z",
+      updated_at: "2026-12-13T03:00:00Z",
+    };
+
+    vi.spyOn(client, "listProjects").mockResolvedValue([sampleProject]);
+    vi.spyOn(client, "listAgentActions").mockResolvedValue([]);
+    const listConvsSpy = vi
+      .spyOn(client, "listConversations")
+      .mockResolvedValueOnce(SAMPLE_CONVERSATIONS)
+      .mockResolvedValue([newConv, ...SAMPLE_CONVERSATIONS]);
+    const createConvSpy = vi.spyOn(client, "createConversation").mockResolvedValue(newConv);
+    const deleteConvSpy = vi.spyOn(client, "deleteConversation").mockResolvedValue(undefined);
+
+    let resolveStart!: (value: { run_id: string; conversation_id: string; status: "running" }) => void;
+    const startRunPromise = new Promise<{
+      run_id: string;
+      conversation_id: string;
+      status: "running";
+    }>((resolve) => {
+      resolveStart = resolve;
+    });
+    vi.spyOn(client, "startAgentRun").mockReturnValue(startRunPromise);
+    vi.spyOn(client, "streamAgentRunEvents").mockResolvedValue(undefined);
+    vi.spyOn(client, "getAgentRun").mockResolvedValue({
+      run_id: "run-new",
+      conversation_id: "conv-new",
+      status: "completed",
+      proposal_group_id: null,
+      assistant_message: "Đã hiểu yêu cầu!",
+      proposals: [],
+      error: null,
+    });
+    vi.spyOn(client, "listConversationMessages")
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockResolvedValue([
+        {
+          id: "m-u1",
+          conversation_id: "conv-new",
+          role: "user",
+          content: "Lên lịch học tuần này",
+          proposal_group_id: null,
+          created_at: "2026-12-13T03:01:00Z",
+        },
+        {
+          id: "m-a1",
+          conversation_id: "conv-new",
+          role: "assistant",
+          content: "Đã hiểu yêu cầu!",
+          proposal_group_id: null,
+          created_at: "2026-12-13T03:01:02Z",
+        },
+      ]);
+
+    render(<App injectedClient={client} todayOverride={TODAY} />);
+    await screen.findByText("Review Phase 3 UI");
+
+    fireEvent.click(screen.getByRole("button", { name: /AI Agent/i }));
+    expect((await screen.findAllByText("Daily Planning")).length).toBeGreaterThan(0);
+
+    // Select scope "Dự án" and click "+ Hội thoại mới" with zero manual title input
+    fireEvent.change(screen.getByLabelText("Phạm vi hội thoại"), { target: { value: "project" } });
+    fireEvent.click(screen.getByRole("button", { name: /\+ Hội thoại mới/i }));
+    await waitFor(() => {
+      expect(createConvSpy).toHaveBeenCalledWith({ goal_id: null, project_id: "proj-1" });
+    });
+    expect(listConvsSpy).toHaveBeenCalled();
+    expect((await screen.findAllByText("Dự án: Orbito Phase 5")).length).toBeGreaterThan(0);
+
+    // Send prompt -> optimistic user message appears immediately before startAgentRun resolves
+    const textarea = screen.getByPlaceholderText(/Nhập yêu cầu cho Orbito/i);
+    fireEvent.change(textarea, { target: { value: "Lên lịch học tuần này" } });
+    fireEvent.keyDown(textarea, { key: "Enter", shiftKey: false });
+    expect(await screen.findByText("Lên lịch học tuần này")).toBeInTheDocument();
+
+    resolveStart({ run_id: "run-new", conversation_id: "conv-new", status: "running" });
+    expect(await screen.findByText("Đã hiểu yêu cầu!")).toBeInTheDocument();
+
+    // Delete conversation requires confirmation before calling API
+    fireEvent.click(screen.getByRole("button", { name: "Delete conversation Daily Planning" }));
+    expect(deleteConvSpy).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Xóa" }));
+    await waitFor(() => {
+      expect(deleteConvSpy).toHaveBeenCalledWith("conv-1");
+    });
+  });
+
+  it("renders MarkdownMessage safely with bold, lists, inline code, and no HTML injection", () => {
+    const sample = [
+      "## Kế hoạch tuần này",
+      "",
+      "- **Thứ 2**: Ôn `Python` và *FastAPI*",
+      "- <script>alert(1)</script>",
+      "",
+      "1. Bước một",
+      "2. Bước hai",
+    ].join("\n");
+
+    const { container } = render(<MarkdownMessage content={sample} />);
+    expect(screen.getByText("Kế hoạch tuần này")).toBeInTheDocument();
+    expect(screen.getByText("Thứ 2").tagName).toBe("STRONG");
+    expect(screen.getByText("Python").tagName).toBe("CODE");
+    expect(screen.getByText("FastAPI").tagName).toBe("EM");
+    expect(screen.getByText("Bước một")).toBeInTheDocument();
+    expect(screen.getByText("<script>alert(1)</script>")).toBeInTheDocument();
+    expect(container.querySelector("script")).toBeNull();
   });
 
   it("manages Gemini API key, Test Connection, and Privacy Disclosure in Preferences", async () => {

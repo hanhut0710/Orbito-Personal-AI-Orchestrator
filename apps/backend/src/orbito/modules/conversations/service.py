@@ -165,6 +165,16 @@ class ConversationsService:
         rows = self._repo.list_messages(conversation_id, limit=limit, offset=offset)
         return [ConversationMessageResponse.model_validate(r) for r in rows]
 
+    def list_recent_messages(
+        self,
+        conversation_id: str,
+        *,
+        limit: int = 8,
+    ) -> list[ConversationMessageResponse]:
+        self._require_conversation(conversation_id)
+        rows = self._repo.list_recent_messages(conversation_id, limit=limit)
+        return [ConversationMessageResponse.model_validate(r) for r in rows]
+
     def _require_conversation(self, conversation_id: str) -> Conversation:
         conv = self._repo.get_conversation(conversation_id)
         if conv is None:
